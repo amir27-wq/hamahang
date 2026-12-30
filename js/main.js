@@ -441,27 +441,87 @@
     });
 
     const registerForm = document.getElementById('registerForm');
-    if (registerForm) registerForm.addEventListener('submit', async function (e) {
-      e.preventDefault();
-      const btn = document.getElementById('registerBtn'), err = document.getElementById('registerError');
-      const displayName = document.getElementById('regDisplayName').value.trim();
-      const username = document.getElementById('regUsername').value.trim();
-      const pw = document.getElementById('regPassword').value;
-      const pw2 = document.getElementById('regPassword2').value;
-      err.textContent = '';
-      if (pw !== pw2) { err.textContent = 'رمز عبور و تکرار آن یکسان نیستند.'; return; }
-      setAuthBusy(btn, true, 'در حال ساخت حساب…');
-      try {
-        const user = await db.register({ displayName: displayName, username: username, password: pw });
-        db.setSession(user.id);
-        setAuthBusy(btn, false);
-        afterLogin(user);
-        U.toast('حسابت ساخته شد. به هم‌آهنگ خوش اومدی، ' + user.displayName + '! 🎉', 'success');
-      } catch (ex) {
-        err.textContent = ex.message || 'ساخت حساب ممکن نشد.';
-        setAuthBusy(btn, false);
+    if (registerForm) {
+      const pwEl = document.getElementById('regPassword');
+      const pw2El = document.getElementById('regPassword2');
+      const hintEl = document.getElementById('regPwHint');
+      const toggleEl = document.getElementById('regTogglePw');
+      let pw2Touched = false;
+      let lastPwKeyAt = 0;
+      let lastPw2KeyAt = 0;
+
+      if (pwEl) pwEl.addEventListener('keydown', function () { lastPwKeyAt = Date.now(); });
+      if (pw2El) pw2El.addEventListener('keydown', function () { lastPw2KeyAt = Date.now(); });
+      function isUserEdit(e, keyAt) {
+        if (Date.now() - (keyAt || 0) < 600) return true;
+        return !!(e && typeof e.inputType === 'string' && e.inputType.length > 0);
       }
-    });
+      function pwState() {
+        if (!pwEl || !pw2El || !hintEl) return;
+        const a = pwEl.value, b = pw2El.value;
+        hintEl.style.color = '';
+        if (!a && !b) { hintEl.textContent = ''; return; }
+        if (a.length > 0 && a.length < 6) {
+          hintEl.textContent = 'رمز عبور باید حداقل ۶ نویسه باشد.';
+          hintEl.style.color = '#f0b232';
+          return;
+        }
+        if (!b) { hintEl.textContent = ''; return; }
+        if (a === b) {
+          hintEl.textContent = '✓ رمزها یکسان هستند';
+          hintEl.style.color = 'var(--green-bright, #3ba55d)';
+        } else {
+          hintEl.textContent = 'رمزها هنوز یکسان نیستند';
+          hintEl.style.color = '#f0b232';
+        }
+      }
+
+      if (pw2El) pw2El.addEventListener('input', function (e) {
+        if (isUserEdit(e, lastPw2KeyAt)) pw2Touched = true;
+        pwState();
+      });
+      if (pwEl) pwEl.addEventListener('input', function (e) {
+        // اگر مرورگر (مثل پرکردن خودکار رمز در iOS) کادر تکرار را خودش پر کرده بود،
+        // با تایپ دستی رمز، کادر تکرار پاک می‌شود تا کاربر خودش دوباره بنویسد.
+        if (pw2El && isUserEdit(e, lastPwKeyAt) && !pw2Touched && pw2El.value && pw2El.value !== pwEl.value) {
+          pw2El.value = '';
+        }
+        pwState();
+      });
+      if (toggleEl && pwEl && pw2El) toggleEl.addEventListener('click', function () {
+        const show = pwEl.type === 'password';
+        pwEl.type = show ? 'text' : 'password';
+        pw2El.type = show ? 'text' : 'password';
+        toggleEl.textContent = show ? 'پنهان‌کردن رمزها' : 'نمایش رمزها';
+      });
+
+      registerForm.addEventListener('submit', async function (e) {
+        e.preventDefault();
+        const btn = document.getElementById('registerBtn'), err = document.getElementById('registerError');
+        const displayName = document.getElementById('regDisplayName').value.trim();
+        const username = document.getElementById('regUsername').value.trim();
+        const pw = pwEl.value;
+        const pw2 = pw2El.value;
+        err.textContent = '';
+        if (pw.length < 6) { err.textContent = 'رمز عبور باید حداقل ۶ نویسه باشد.'; pwState(); return; }
+        if (pw !== pw2) {
+          err.textContent = 'رمز عبور و تکرارش یکسان نیستند. دکمهٔ «نمایش رمزها» را بزن و مقدار هر دو کادر را ببین و دوباره بنویس.';
+          pwState();
+          return;
+        }
+        setAuthBusy(btn, true, 'در حال ساخت حساب…');
+        try {
+          const user = await db.register({ displayName: displayName, username: username, password: pw });
+          db.setSession(user.id);
+          setAuthBusy(btn, false);
+          afterLogin(user);
+          U.toast('حسابت ساخته شد. به هم‌آهنگ خوش اومدی، ' + user.displayName + '! 🎉', 'success');
+        } catch (ex) {
+          err.textContent = ex.message || 'ساخت حساب ممکن نشد.';
+          setAuthBusy(btn, false);
+        }
+      });
+    }
   }
 
   // =========================================================================
@@ -657,6 +717,40 @@
     events.on('player:progress', function (data) { MR.shell.updateProgress(data); });
     events.on('player:volume', function () { MR.shell.updateVolumeUI(); });
 
+    // قطع/وصل شدن ارتباط با سرور (مثلاً وقتی سرویس رایگان می‌خوابد یا ری‌استارت می‌شود)
+    let wasDisconnected = false;
+    events.on('conn:state', function (online) {
+      if (!db.currentUserId()) return;
+      if (!online) {
+        if (!wasDisconnected) {
+          wasDisconnected = true;
+          U.toast('ارتباط با سرور قطع شد؛ در حال تلاش دوباره…', 'info');
+        }
+        return;
+      }
+      if (wasDisconnected) {
+        wasDisconnected = false;
+        U.toast('ارتباط با سرور دوباره برقرار شد.', 'success');
+        MR.app.refreshAll();
+      }
+    });
+
+    // نشست کاربر بعد از ری‌استارت سرور باطل شده است
+    events.on('session:expired', function () {
+      if (!db.currentUserId()) return;
+      db.setSession(null);
+      st.view = 'home'; st.groupId = null; st.channelKey = null;
+      st.replyTo = null; st.editingId = null; st.editDraft = ''; st.pendingAttachment = null;
+      st.drafts = {}; st.typingUsers = {}; st.queueOpen = false; st.mentionQuery = null; st.mentionOptions = [];
+      st.mobileSidebarOpen = false; st.mobileMembersOpen = false;
+      app._presenceSig = '';
+      showAuth();
+      authTab('login');
+      const le = document.getElementById('loginError');
+      if (le) le.textContent = 'نشست تو منقضی شد؛ دوباره وارد حساب شو.';
+      U.toast('نشستت منقضی شد؛ دوباره وارد حساب شو.', 'info');
+    });
+
     setInterval(function () {
       if (db.currentUserId()) {
         MR.chat.renderTyping();
@@ -693,14 +787,29 @@
     bindAppEvents();
     const params = U.parseQuery();
     if (params.invite) st.pendingInvite = params.invite;
-    try {
-      await db.init();
-    } catch (ex) {
-      const le = document.getElementById('loginError');
-      if (le) le.textContent = ex.message || 'بارگذاری اطلاعات ممکن نشد.';
+    const le = document.getElementById('loginError');
+    // روی میزبان‌های رایگان، سرور بعد از مدتی بی‌کاری می‌خوابد و اولین باز کردن چند لحظه طول می‌کشد؛
+    // تا وصل شدن دوباره اتوماتیک تلاش می‌کنیم.
+    let initErr = null;
+    for (let i = 0; i < 15; i++) {
+      try {
+        if (i > 0 && le) le.textContent = 'در حال اتصال به سرور… ممکن است سرور در حال بیدار شدن باشد.';
+        await db.init();
+        initErr = null;
+        break;
+      } catch (ex) {
+        initErr = ex;
+        const status = ex && ex.status;
+        if (status && status !== 0 && status < 500) break; // خطای منطقی؛ تکرار فایده‌ای ندارد
+        await new Promise(function (r) { setTimeout(r, 2500); });
+      }
+    }
+    if (initErr) {
+      if (le) le.textContent = initErr.message || 'بارگذاری اطلاعات ممکن نشد.';
       showAuth();
       return;
     }
+    if (le) le.textContent = '';
     const u = db.currentUser();
     if (u) afterLogin(u, { restore: true });
     else showAuth();

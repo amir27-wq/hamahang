@@ -215,13 +215,15 @@ api.delete('/channels/:cid/messages/:mid', h((req) => {
   return { ok: true };
 }));
 
-api.post('/channels/:cid/messages/:mid/reactions', h((req) => ({
-  message: store.toggleReaction(req.params.cid, req.params.mid, userId(req), (req.body || {}).emoji)
-})));
+api.post('/channels/:cid/messages/:mid/reactions', h((req) => {
+  const body = req.body || {};
+  return { message: store.toggleReaction(req.params.cid, req.params.mid, userId(req), body.emoji, body.active) };
+}));
 
-api.post('/channels/:cid/messages/:mid/pin', h((req) => ({
-  pinned: store.togglePin(req.params.cid, req.params.mid, userId(req))
-})));
+api.post('/channels/:cid/messages/:mid/pin', h((req) => {
+  const body = req.body || {};
+  return { pinned: store.togglePin(req.params.cid, req.params.mid, userId(req), body.pinned) };
+}));
 
 // ---------------------------------------------------------------------------
 // tracks

@@ -52,7 +52,7 @@
           </div>
           <label class="field">
             <span>نام کاربری</span>
-            <input id="loginUsername" name="username" autocomplete="username" placeholder="مثلاً nova" required>
+            <input id="loginUsername" name="username" autocomplete="username" autocapitalize="none" autocorrect="off" spellcheck="false" placeholder="مثلاً nova" required>
           </label>
           <label class="field">
             <span>رمز عبور</span>
@@ -75,17 +75,21 @@
           </label>
           <label class="field">
             <span>نام کاربری</span>
-            <input id="regUsername" name="username" autocomplete="username" placeholder="مثلاً ava_music" maxlength="24" required>
+            <input id="regUsername" name="username" autocomplete="username" autocapitalize="none" autocorrect="off" spellcheck="false" placeholder="مثلاً ava_music" maxlength="24" required>
           </label>
           <div class="field-row">
             <label class="field">
               <span>رمز عبور</span>
-              <input id="regPassword" name="password" type="password" autocomplete="new-password" placeholder="حداقل ۶ نویسه" required>
+              <input id="regPassword" name="password" type="password" autocomplete="new-password" autocapitalize="none" autocorrect="off" spellcheck="false" placeholder="حداقل ۶ نویسه" required>
             </label>
             <label class="field">
               <span>تکرار رمز عبور</span>
-              <input id="regPassword2" name="password2" type="password" autocomplete="new-password" placeholder="دوباره بنویس" required>
+              <input id="regPassword2" name="password_confirmation" type="password" autocomplete="new-password" autocapitalize="none" autocorrect="off" spellcheck="false" placeholder="دوباره بنویس" required>
             </label>
+          </div>
+          <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;margin:-2px 0 8px;min-height:20px">
+            <span class="form-hint" id="regPwHint" aria-live="polite"></span>
+            <button type="button" class="btn btn-ghost btn-sm" id="regTogglePw" style="flex-shrink:0">نمایش رمزها</button>
           </div>
           <div class="form-error" id="registerError" role="alert"></div>
           <button class="btn btn-primary btn-block btn-lg" type="submit" id="registerBtn">ساخت حساب و ورود</button>

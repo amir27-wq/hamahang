@@ -459,6 +459,10 @@ function createGroup(userId, data) {
   if (name.length < 2 || name.length > 36) throw err('نام گروه باید بین ۲ تا ۳۶ نویسه باشد.');
   if (!sqlite.prepare('SELECT id FROM users WHERE id = ?').get(userId)) throw err('کاربر پیدا نشد.', 404);
   const gid = safeId(data.id, 'g');
+  const existingGroup = getGroupRow(gid);
+  if (existingGroup && existingGroup.owner_id === userId) {
+    return { group: serializeGroup(gid), messages: groupMessages(gid), tracks: tracksForGroup(gid), playlists: playlistsForGroup(gid) };
+  }
   const t = now();
   const c1 = uid('ch');
   const c2 = uid('ch');
@@ -566,7 +570,7 @@ function leaveGroup(gid, userId) {
 
 function deleteGroup(gid, actorId) {
   const g = getGroupRow(gid);
-  if (!g) throw err('گروه پیدا نشد.', 404);
+  if (!g) return true;
   if (g.owner_id !== actorId) throw err('فقط مالک گروه می‌تواند آن را حذف کند.', 403);
   sqlite.prepare('DELETE FROM lives WHERE stage_id IN (SELECT id FROM channels WHERE group_id = ?)').run(gid);
   sqlite.prepare('DELETE FROM playlist_tracks WHERE playlist_id IN (SELECT id FROM playlists WHERE group_id = ?)').run(gid);
@@ -620,7 +624,7 @@ function kickMember(gid, actorId, targetId) {
   const actorRole = memberRole(gid, actorId);
   const targetRole = memberRole(gid, targetId);
   if (actorRole !== 'owner' && actorRole !== 'admin') throw err('اجازه این کار را نداری.', 403);
-  if (!targetRole) throw err('این کاربر عضو گروه نیست.', 404);
+  if (!targetRole) return true;
   if (targetRole === 'owner') throw err('مالک گروه را نمی‌توان اخراج کرد.');
   if (actorRole === 'admin' && targetRole === 'admin') throw err('مدیر نمی‌تواند مدیر دیگری را اخراج کند.');
   if (targetId === actorId) throw err('نمی‌توانی خودت را اخراج کنی.');
@@ -634,6 +638,7 @@ function kickMember(gid, actorId, targetId) {
 function transferOwnership(gid, actorId, targetId) {
   const g = getGroupRow(gid);
   if (!g) throw err('گروه پیدا نشد.', 404);
+  if (g.owner_id === targetId && memberRole(gid, targetId) === 'owner') return true;
   if (g.owner_id !== actorId) throw err('فقط مالک گروه می‌تواند مالکیت را منتقل کند.', 403);
   if (targetId === actorId) throw err('مالکیت را به خودت نمی‌توانی منتقل کنی.');
   const targetRole = memberRole(gid, targetId);
@@ -662,6 +667,10 @@ function createChannel(gid, actorId, data) {
   const dup = sqlite.prepare('SELECT id FROM channels WHERE group_id = ? AND lower(name) = lower(?)').get(gid, name);
   if (dup) throw err('کانالی با این نام در گروه وجود دارد.');
   const id = safeId(data.id, 'ch');
+  const existing = sqlite.prepare('SELECT * FROM channels WHERE id = ?').get(id);
+  if (existing && existing.group_id === gid) {
+    return { channel: mapChannel(existing), group: serializeGroup(gid), messages: groupMessages(gid) };
+  }
   const t = now();
   sqlite.prepare('INSERT INTO channels (id, group_id, name, type, topic, created_at) VALUES (?, ?, ?, ?, ?, ?)')
     .run(id, gid, name, type, String(data.topic || '').trim().slice(0, 120), t);
@@ -697,7 +706,8 @@ function deleteChannel(gid, cid, actorId) {
   if (!getGroupRow(gid)) throw err('گروه پیدا نشد.', 404);
   if (!isAdmin(gid, actorId)) throw err('فقط مدیران می‌توانند کانال را حذف کنند.', 403);
   const c = channelRow(cid);
-  if (!c || c.group_id !== gid) throw err('کانال پیدا نشد.', 404);
+  if (!c) return true;
+  if (c.group_id !== gid) throw err('کانال پیدا نشد.', 404);
   const sameType = sqlite.prepare('SELECT COUNT(*) c FROM channels WHERE group_id = ? AND type = ?').get(gid, c.type).c;
   if (sameType <= 1) throw err('گروه باید حداقل یک کانال از این نوع داشته باشد.');
   sqlite.prepare('DELETE FROM reactions WHERE message_id IN (SELECT id FROM messages WHERE channel_id = ?)').run(cid);
@@ -756,6 +766,11 @@ function sendMessage(channelId, userId, data) {
     if (att.url) attachment = att;
   }
   const id = safeId(data.id, 'm');
+  const existing = sqlite.prepare('SELECT * FROM messages WHERE id = ?').get(id);
+  if (existing) {
+    if (existing.channel_id === channelId) return mapMessage(existing, reactionsForMessage(id));
+    throw err('شناسه پیام تکراری است.');
+  }
   sqlite.prepare(
     'INSERT INTO messages (id, channel_id, group_id, author_id, content, system, created_at, reply_to, attachment) VALUES (?, ?, ?, ?, ?, 0, ?, ?, ?)'
   ).run(id, channelId, c.group_id, userId, content, now(), replyTo, attachment ? JSON.stringify(attachment) : null);
@@ -779,7 +794,7 @@ function editMessage(channelId, msgId, userId, content) {
 
 function deleteMessage(channelId, msgId, userId) {
   const m = sqlite.prepare('SELECT * FROM messages WHERE id = ? AND channel_id = ?').get(msgId, channelId);
-  if (!m) throw err('پیام پیدا نشد.', 404);
+  if (!m) return true;
   requireChannelMember(channelId, userId);
   if (m.author_id !== userId && !isAdmin(m.group_id, userId)) throw err('اجازه حذف این پیام را نداری.', 403);
   sqlite.prepare('DELETE FROM reactions WHERE message_id = ?').run(msgId);
@@ -788,17 +803,18 @@ function deleteMessage(channelId, msgId, userId) {
   return true;
 }
 
-function toggleReaction(channelId, msgId, userId, emoji) {
+function toggleReaction(channelId, msgId, userId, emoji, active) {
   const m = sqlite.prepare('SELECT * FROM messages WHERE id = ? AND channel_id = ?').get(msgId, channelId);
   if (!m) throw err('پیام پیدا نشد.', 404);
   requireChannelMember(channelId, userId);
   const e = String(emoji || '').slice(0, 8);
   if (!e) throw err('واکنش نامعتبر است.');
-  const existing = sqlite.prepare('SELECT 1 x FROM reactions WHERE message_id = ? AND emoji = ? AND user_id = ?').get(msgId, e, userId);
-  if (existing) {
+  const has = !!sqlite.prepare('SELECT 1 x FROM reactions WHERE message_id = ? AND emoji = ? AND user_id = ?').get(msgId, e, userId);
+  const want = typeof active === 'boolean' ? active : !has;
+  if (want && !has) {
+    sqlite.prepare('INSERT OR IGNORE INTO reactions (message_id, emoji, user_id) VALUES (?, ?, ?)').run(msgId, e, userId);
+  } else if (!want && has) {
     sqlite.prepare('DELETE FROM reactions WHERE message_id = ? AND emoji = ? AND user_id = ?').run(msgId, e, userId);
-  } else {
-    sqlite.prepare('INSERT INTO reactions (message_id, emoji, user_id) VALUES (?, ?, ?)').run(msgId, e, userId);
   }
   const row = sqlite.prepare('SELECT * FROM messages WHERE id = ?').get(msgId);
   const message = mapMessage(row, reactionsForMessage(msgId));
@@ -806,16 +822,18 @@ function toggleReaction(channelId, msgId, userId, emoji) {
   return message;
 }
 
-function togglePin(channelId, msgId, userId) {
+function togglePin(channelId, msgId, userId, pinned) {
   const m = sqlite.prepare('SELECT * FROM messages WHERE id = ? AND channel_id = ?').get(msgId, channelId);
   if (!m) throw err('پیام پیدا نشد.', 404);
   requireChannelMember(channelId, userId);
   if (m.author_id !== userId && !isAdmin(m.group_id, userId)) throw err('اجازه سنجاق کردن این پیام را نداری.', 403);
-  const next = m.pinned ? 0 : 1;
-  sqlite.prepare('UPDATE messages SET pinned = ? WHERE id = ?').run(next, msgId);
-  const row = sqlite.prepare('SELECT * FROM messages WHERE id = ?').get(msgId);
-  const message = mapMessage(row, reactionsForMessage(msgId));
-  bus.emit('event', { scope: 'messages', kind: 'update', groupId: m.group_id, channelId, message });
+  const next = typeof pinned === 'boolean' ? (pinned ? 1 : 0) : (m.pinned ? 0 : 1);
+  if (!!m.pinned !== !!next) {
+    sqlite.prepare('UPDATE messages SET pinned = ? WHERE id = ?').run(next, msgId);
+    const row = sqlite.prepare('SELECT * FROM messages WHERE id = ?').get(msgId);
+    const message = mapMessage(row, reactionsForMessage(msgId));
+    bus.emit('event', { scope: 'messages', kind: 'update', groupId: m.group_id, channelId, message });
+  }
   return !!next;
 }
 
@@ -840,6 +858,8 @@ function addTrack(gid, userId, data) {
   if (!url && !blobKey) throw err('لینک فایل صوتی را وارد کن یا یک فایل آپلود کن.');
   if (url && !validSource(url)) throw err('لینک باید با http یا https شروع بشه (یا یک مسیر نسبی معتبر باشد).');
   const id = safeId(data.id, 't');
+  const existing = sqlite.prepare('SELECT * FROM tracks WHERE id = ?').get(id);
+  if (existing && existing.group_id === gid) return { track: mapTrack(existing), tracks: tracksForGroup(gid) };
   sqlite.prepare(
     'INSERT INTO tracks (id, group_id, title, artist, url, blob_key, file_name, duration, cover, emoji, added_by, added_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)'
   ).run(id, gid, title, String(data.artist || '').trim().slice(0, 60) || 'هنرمند ناشناس', url, blobKey,
@@ -885,7 +905,7 @@ function updateTrack(gid, tid, userId, patch) {
 function deleteTrack(gid, tid, userId) {
   requireMember(gid, userId);
   const t = sqlite.prepare('SELECT * FROM tracks WHERE id = ? AND group_id = ?').get(tid, gid);
-  if (!t) throw err('آهنگ پیدا نشد.', 404);
+  if (!t) return { tracks: tracksForGroup(gid) };
   if (!canEditTrack(gid, t, userId)) throw err('فقط اضافه‌کننده آهنگ یا مدیر گروه می‌تواند آن را حذف کند.', 403);
   sqlite.prepare('DELETE FROM tracks WHERE id = ?').run(tid);
   sqlite.prepare('DELETE FROM favs WHERE track_id = ?').run(tid);
@@ -933,6 +953,11 @@ function createPlaylist(gid, userId, data) {
   const name = String(data.name || '').trim();
   if (!name || name.length > 60) throw err('نام پلی‌لیست را وارد کن (حداکثر ۶۰ نویسه).');
   const id = safeId(data.id, 'pl');
+  const existing = playlistRow(gid, id);
+  if (existing) {
+    const playlists = playlistsForGroup(gid);
+    return { playlist: playlists.find((p) => p.id === id) || mapPlaylist(existing, []), playlists };
+  }
   const cover = typeof data.cover === 'number' && isFinite(data.cover) ? Math.max(0, Math.floor(data.cover)) : 0;
   const emoji = String(data.emoji || '🎵').slice(0, 8) || '🎵';
   sqlite.prepare('INSERT INTO playlists (id, group_id, name, cover, emoji, created_by, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)')
@@ -964,7 +989,7 @@ function updatePlaylist(gid, pid, userId, patch) {
 function deletePlaylist(gid, pid, userId) {
   requireMember(gid, userId);
   const row = playlistRow(gid, pid);
-  if (!row) throw err('پلی‌لیست پیدا نشد.', 404);
+  if (!row) return { playlists: playlistsForGroup(gid) };
   sqlite.prepare('DELETE FROM playlist_tracks WHERE playlist_id = ?').run(pid);
   sqlite.prepare('DELETE FROM playlists WHERE id = ?').run(pid);
   emitPlaylists(gid);

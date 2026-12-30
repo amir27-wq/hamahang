@@ -53,49 +53,78 @@
   }
 
   // ---------------- http helpers ----------------
-  async function api(method, path, body) {
-    const opts = { method: method, credentials: 'same-origin', headers: {} };
+  function sleep(ms) { return new Promise(function (r) { setTimeout(r, ms); }); }
+  function isRetryableStatus(s) {
+    return s === 502 || s === 503 || s === 504 || s === 521 || s === 522 || s === 524;
+  }
+
+  async function api(method, path, body, opts) {
+    opts = opts || {};
+    const methodU = String(method || 'GET').toUpperCase();
+    const init = { method: methodU, credentials: 'same-origin', headers: {} };
     if (body !== undefined) {
-      opts.headers['content-type'] = 'application/json';
-      opts.body = JSON.stringify(body);
+      init.headers['content-type'] = 'application/json';
+      init.body = JSON.stringify(body);
     }
-    let res;
-    try {
-      res = await fetch(path, opts);
-    } catch (e) {
-      const err = new Error('ارتباط با سرور برقرار نشد. اتصال رو بررسی کن.');
-      err.status = 0;
-      throw err;
-    }
-    let data = null;
-    try { data = await res.json(); } catch (e) { data = null; }
-    if (!res.ok) {
+    const maxAttempts = opts.attempts || 3;
+    let lastErr = null;
+    for (let attempt = 0; attempt < maxAttempts; attempt++) {
+      let res = null;
+      try {
+        res = await fetch(path, init);
+      } catch (e) {
+        lastErr = new Error('ارتباط با سرور برقرار نشد. اتصال رو بررسی کن.');
+        lastErr.status = 0;
+        if (attempt < maxAttempts - 1) { await sleep(900 + attempt * 1400); continue; }
+        throw lastErr;
+      }
+      let data = null;
+      try { data = await res.json(); } catch (e) { data = null; }
+      if (res.ok) return data || {};
+      if (isRetryableStatus(res.status) && attempt < maxAttempts - 1) {
+        // سرویس رایگان بعد از مدتی بی‌کاری می‌خوابد؛ اولین درخواست‌ها ممکن است تا بیدار شدن خطای موقت بدهند
+        await sleep(1200 + attempt * 1600);
+        continue;
+      }
       const err = new Error((data && data.error) || 'درخواست به سرور ناموفق بود.');
       err.status = res.status;
+      if (res.status === 401 && path.indexOf('/api/auth/') !== 0 && path !== '/api/me') {
+        events.emit('session:expired');
+      }
       throw err;
     }
-    return data || {};
+    throw lastErr || new Error('درخواست به سرور ناموفق بود.');
   }
 
   async function uploadFile(file) {
-    let res;
-    try {
-      res = await fetch('/api/upload', {
-        method: 'POST',
-        credentials: 'same-origin',
-        headers: {
-          'content-type': file.type || 'application/octet-stream',
-          'x-file-name': encodeURIComponent(file.name || 'file')
-        },
-        body: file
-      });
-    } catch (e) {
-      throw new Error('ارتباط با سرور برقرار نشد.');
+    let lastErr = null;
+    for (let attempt = 0; attempt < 2; attempt++) {
+      let res;
+      try {
+        res = await fetch('/api/upload', {
+          method: 'POST',
+          credentials: 'same-origin',
+          headers: {
+            'content-type': file.type || 'application/octet-stream',
+            'x-file-name': encodeURIComponent(file.name || 'file')
+          },
+          body: file
+        });
+      } catch (e) {
+        lastErr = new Error('ارتباط با سرور برقرار نشد. اتصال رو بررسی کن.');
+        lastErr.status = 0;
+        if (attempt === 0) { await sleep(900); continue; }
+        throw lastErr;
+      }
+      let data = null;
+      try { data = await res.json(); } catch (e) { data = null; }
+      if (res.ok) return data || {};
+      if (isRetryableStatus(res.status) && attempt === 0) { await sleep(1500); continue; }
+      const err = new Error((data && data.error) || 'آپلود فایل ممکن نشد.');
+      err.status = res.status;
+      throw err;
     }
-    let data = null;
-    try { data = await res.json(); } catch (e) { data = null; }
-    if (!res.ok) throw new Error((data && data.error) || 'آپلود فایل ممکن نشد.');
-    return data;
+    throw lastErr || new Error('آپلود فایل ممکن نشد.');
   }
 
   // ---------------- bootstrap / bootstrap merge ----------------
@@ -382,14 +411,19 @@
   }
 
   async function toggleReaction(channelId, msgId, userId, emoji) {
-    const r = await api('POST', '/api/channels/' + encodeURIComponent(channelId) + '/messages/' + encodeURIComponent(msgId) + '/reactions', { emoji: emoji });
+    const cur = getMessage(channelId, msgId);
+    const list = cur && cur.reactions && cur.reactions[emoji] ? cur.reactions[emoji] : [];
+    const active = list.indexOf(userId) === -1;
+    const r = await api('POST', '/api/channels/' + encodeURIComponent(channelId) + '/messages/' + encodeURIComponent(msgId) + '/reactions', { emoji: emoji, active: active });
     upsertMessage(r.message);
     if (r.message) events.emit('db:remote', { scope: 'messages', groupId: r.message.groupId, channelId: channelId, message: r.message, kind: 'update' });
     return r.message;
   }
 
   async function togglePin(channelId, msgId, actorId) {
-    const r = await api('POST', '/api/channels/' + encodeURIComponent(channelId) + '/messages/' + encodeURIComponent(msgId) + '/pin', {});
+    const cur = getMessage(channelId, msgId);
+    const desired = !(cur && cur.pinned);
+    const r = await api('POST', '/api/channels/' + encodeURIComponent(channelId) + '/messages/' + encodeURIComponent(msgId) + '/pin', { pinned: desired });
     const m = getMessage(channelId, msgId);
     if (m) { m.pinned = !!r.pinned; if (!r.pinned) delete m.pinned; }
     events.emit('db:remote', { scope: 'messages', groupId: m ? m.groupId : null, channelId: channelId, message: m, kind: 'update' });
@@ -596,6 +630,7 @@
     sock.onopen = function () {
       state.connected = true;
       sendPresence();
+      events.emit('conn:state', true);
     };
     sock.onmessage = function (ev) {
       let m = null;
@@ -604,7 +639,9 @@
     };
     sock.onclose = function () {
       if (ws === sock) ws = null;
+      const was = state.connected;
       state.connected = false;
+      if (was) events.emit('conn:state', false);
       if (state.me) scheduleReconnect();
     };
     sock.onerror = function () { /* handled by onclose */ };
@@ -631,7 +668,14 @@
       refreshBootstrap(true).then(function () {
         events.emit('db:remote', { scope: 'all' });
         connectSocket();
-      }).catch(function () { connectSocket(); });
+      }).catch(function (err) {
+        if (err && err.status === 401) {
+          // نشست بعد از ری‌استارت سرور باطل شده؛ کاربر باید دوباره وارد شود
+          events.emit('session:expired');
+          return;
+        }
+        connectSocket();
+      });
     }, 2500);
   }
 
@@ -752,6 +796,18 @@
       if (MR.player && MR.player.isHost && MR.player.isHost()) MR.player.endLive();
       wsSend({ t: 'presence', status: currentStatusForPresence() || 'online', stageId: null });
     } catch (e) { /* ignore */ }
+  });
+
+  // وقتی کاربر به برنامه/مرورگر برمی‌گردد و اتصال زنده قطع شده، دوباره وصل شو و داده‌ها را تازه کن
+  document.addEventListener('visibilitychange', function () {
+    if (document.hidden || !state.me || wsOpen()) return;
+    refreshBootstrap(true).then(function () {
+      events.emit('db:remote', { scope: 'all' });
+      connectSocket();
+    }).catch(function (err) {
+      if (err && err.status === 401) { events.emit('session:expired'); return; }
+      connectSocket();
+    });
   });
 
   // ---------------- media (server uploads) ----------------
