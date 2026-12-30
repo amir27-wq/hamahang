@@ -170,6 +170,14 @@
         '<label class="field"><span>هنرمند / خواننده</span><input name="artist" maxlength="60" value="' + U.esc(editing ? editing.artist : '') + '" placeholder="مثلاً Neon Pulse"></label>' +
         '<label class="field"><span>لینک فایل صوتی (MP3، OGG، WAV، M4A)</span><input name="url" type="url" dir="ltr" placeholder="https://example.com/song.mp3" value="' + U.esc(editing && editing.url ? editing.url : '') + '"></label>' +
         '<div class="field"><span>یا فایل صوتی را از دستگاه آپلود کن</span><input type="file" id="trackFile" accept="audio/*,.mp3,.wav,.ogg,.m4a,.flac"><div class="form-hint" id="fileHint">' + (existingSource ? U.esc(existingSource) + ' — ' : '') + 'حداکثر ۲۵ مگابایت. فایل روی سرور ذخیره می‌شه و برای همه اعضای گروه قابل پخشه.</div></div>' +
+        '<div class="field"><span>تبدیل MP3 به لینک</span>' +
+          '<div class="form-hint" style="line-height:1.95;background:var(--bg-2);border-radius:11px;padding:10px 11px">' +
+            'اگر آهنگ فقط روی گوشی یا کامپیوترت است، ' +
+            '<a href="https://pages.edgeone.ai/drop" target="_blank" rel="noopener noreferrer" style="color:#a5b4fc;font-weight:800;text-decoration:underline">این صفحه (EdgeOne Drop)</a> ' +
+            'را باز کن، فایل MP3 را انتخاب و آپلود کن؛ بعد از تمام شدن، آدرس (URL) ساخته‌شده را کپی کن و در کادر «لینک فایل صوتی» بالا بچسبان.' +
+            '<div style="margin-top:6px;color:#f0b232">⏱ توجه: لینک‌های این سرویس حدود ۱ ساعت (1h) اعتبار دارند؛ اگر بعد از آن آهنگ پخش نشد، فایل را دوباره آپلود کن و لینک تازه را جای لینک قبلی بگذار.</div>' +
+          '</div>' +
+        '</div>' +
         '<div class="field"><span>کاور آهنگ</span>' + coverHTML + '</div>' +
         '<div class="field"><span>ایموجی کاور</span>' + '<div class="emoji-grid-sm">' + U.EMOJIS.map(function (e) {
           return '<button type="button" class="emoji-pick ' + (e === emoji ? 'selected' : '') + '" data-emoji="' + U.esc(e) + '">' + U.esc(e) + '</button>';
