@@ -30,7 +30,7 @@
 
   let sidebarTimer = null;
 
-  function isMobile() { return window.innerWidth <= 760; }
+  function isMobile() { return window.innerWidth <= 860; }
   function isNarrow() { return window.innerWidth <= 1020; }
   function curGroup() { return st.view === 'group' ? db.getGroup(st.groupId) : null; }
   function curChannel() {
@@ -360,6 +360,7 @@
 
   function afterLogin(user, opts) {
     opts = opts || {};
+    if (MR.intro && MR.intro.closeTour) MR.intro.closeTour();
     app._presenceSig = '';
     startApp();
     MR.presence.kick();
@@ -788,6 +789,8 @@
     const params = U.parseQuery();
     if (params.invite) st.pendingInvite = params.invite;
     const le = document.getElementById('loginError');
+    // صفحهٔ لودینگ سه‌بعدی قبل از صفحهٔ ورود (دکمه از ثانیهٔ ۲، رفتن خودکار در ثانیهٔ ۱۰)
+    const splashPromise = MR.intro ? MR.intro.start() : Promise.resolve();
     // روی میزبان‌های رایگان، سرور بعد از مدتی بی‌کاری می‌خوابد و اولین باز کردن چند لحظه طول می‌کشد؛
     // تا وصل شدن دوباره اتوماتیک تلاش می‌کنیم.
     let initErr = null;
@@ -805,14 +808,22 @@
       }
     }
     if (initErr) {
+      await splashPromise;
       if (le) le.textContent = initErr.message || 'بارگذاری اطلاعات ممکن نشد.';
       showAuth();
       return;
     }
     if (le) le.textContent = '';
     const u = db.currentUser();
-    if (u) afterLogin(u, { restore: true });
-    else showAuth();
+    if (u) {
+      if (MR.intro) MR.intro.hideNow();
+      await splashPromise;
+      afterLogin(u, { restore: true });
+    } else {
+      await splashPromise;
+      showAuth();
+      if (MR.intro) MR.intro.startTour();
+    }
   }
 
   if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', boot);

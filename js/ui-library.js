@@ -168,7 +168,12 @@
       '<form id="trackForm" novalidate>' +
         '<label class="field"><span>نام آهنگ</span><input name="title" maxlength="80" value="' + U.esc(editing ? editing.title : '') + '" placeholder="مثلاً Midnight Drive" required></label>' +
         '<label class="field"><span>هنرمند / خواننده</span><input name="artist" maxlength="60" value="' + U.esc(editing ? editing.artist : '') + '" placeholder="مثلاً Neon Pulse"></label>' +
-        '<label class="field"><span>لینک فایل صوتی (MP3، OGG، WAV، M4A)</span><input name="url" type="url" dir="ltr" placeholder="https://example.com/song.mp3" value="' + U.esc(editing && editing.url ? editing.url : '') + '"></label>' +
+        '<div class="field"><span>لینک فایل صوتی (MP3، OGG، WAV، M4A)</span>' +
+          '<div class="url-paste-row">' +
+            '<input name="url" type="url" dir="ltr" placeholder="https://example.com/song.mp3" value="' + U.esc(editing && editing.url ? editing.url : '') + '">' +
+            '<button type="button" class="btn btn-soft btn-sm url-paste-btn" id="trackUrlPaste" title="چسباندن لینک از کلیپ‌بورد">' + icon('copy', 15) + ' چسباندن از کلیپ‌بورد</button>' +
+          '</div>' +
+        '</div>' +
         '<div class="field"><span>یا فایل صوتی را از دستگاه آپلود کن</span><input type="file" id="trackFile" accept="audio/*,.mp3,.wav,.ogg,.m4a,.flac"><div class="form-hint" id="fileHint">' + (existingSource ? U.esc(existingSource) + ' — ' : '') + 'حداکثر ۲۵ مگابایت. فایل روی سرور ذخیره می‌شه و برای همه اعضای گروه قابل پخشه.</div></div>' +
         '<div class="field"><span>تبدیل MP3 به لینک</span>' +
           '<div class="form-hint" style="line-height:1.95;background:var(--bg-2);border-radius:11px;padding:10px 11px">' +
@@ -223,6 +228,32 @@
             return;
           }
           hint.textContent = 'فایل انتخاب‌شده: ' + pickedFile.name + ' (' + (pickedFile.size / 1024 / 1024).toFixed(1) + ' مگابایت) — هنگام ذخیره آپلود می‌شه.';
+        });
+
+        // چسباندن لینک از کلیپ‌بورد؛ اگر https:// نداشت خودش اضافه می‌کند
+        const pasteBtn = el.querySelector('#trackUrlPaste');
+        const urlInput = el.querySelector('input[name="url"]');
+        if (pasteBtn && urlInput) pasteBtn.addEventListener('click', async function () {
+          let text = '';
+          try {
+            if (navigator.clipboard && navigator.clipboard.readText) text = await navigator.clipboard.readText();
+          } catch (e) { text = ''; }
+          if (!text) {
+            try { urlInput.focus(); document.execCommand('paste'); text = urlInput.value || ''; } catch (e2) { text = ''; }
+          }
+          text = String(text || '').trim();
+          if (!text) { U.toast('چیزی در کلیپ‌بورد نبود؛ یا اجازهٔ دسترسی به کلیپ‌بورد را بده یا لینک را دستی بچسبان.', 'info'); return; }
+          let fixed = text;
+          if (/^https:\/\//i.test(fixed)) {
+            // از قبل https:// دارد؛ دست نمی‌زنیم
+          } else if (/^http:\/\//i.test(fixed)) {
+            fixed = fixed.replace(/^http:\/\//i, 'https://');
+          } else {
+            fixed = 'https://' + fixed.replace(/^\/+/, '');
+          }
+          urlInput.value = fixed;
+          urlInput.dispatchEvent(new Event('input', { bubbles: true }));
+          U.toast('لینک از کلیپ‌بورد اضافه شد.', 'success');
         });
 
         const form = el.querySelector('#trackForm');
