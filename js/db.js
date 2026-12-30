@@ -1,0 +1,796 @@
+(function () {
+  const MR = (window.MR = window.MR || {});
+  const U = MR.util;
+
+  const LIVE_STALE = 20000;
+  const TAB_ID = U.uid('tab');
+
+  // ---------------- events ----------------
+  const listeners = {};
+  const events = (MR.events = {
+    on: function (name, fn) { (listeners[name] = listeners[name] || []).push(fn); return fn; },
+    off: function (name, fn) {
+      if (!listeners[name]) return;
+      listeners[name] = listeners[name].filter(function (f) { return f !== fn; });
+    },
+    emit: function (name, data) {
+      (listeners[name] || []).slice().forEach(function (fn) {
+        try { fn(data); } catch (e) { console.error('event handler error', name, e); }
+      });
+    }
+  });
+
+  // ---------------- cache (mirrors the old local DB shape) ----------------
+  const state = {
+    me: null,
+    users: {},
+    groups: {},
+    tracks: {},
+    playlists: {},
+    messages: {},
+    loadedGroups: {},
+    reads: {},
+    favs: [],
+    unread: {},
+    lives: {},
+    presence: { users: {}, stages: {} },
+    connected: false
+  };
+
+  function resetState() {
+    state.me = null;
+    state.users = {};
+    state.groups = {};
+    state.tracks = {};
+    state.playlists = {};
+    state.messages = {};
+    state.loadedGroups = {};
+    state.reads = {};
+    state.favs = [];
+    state.unread = {};
+    state.lives = {};
+    state.presence = { users: {}, stages: {} };
+  }
+
+  // ---------------- http helpers ----------------
+  async function api(method, path, body) {
+    const opts = { method: method, credentials: 'same-origin', headers: {} };
+    if (body !== undefined) {
+      opts.headers['content-type'] = 'application/json';
+      opts.body = JSON.stringify(body);
+    }
+    let res;
+    try {
+      res = await fetch(path, opts);
+    } catch (e) {
+      const err = new Error('ارتباط با سرور برقرار نشد. اتصال رو بررسی کن.');
+      err.status = 0;
+      throw err;
+    }
+    let data = null;
+    try { data = await res.json(); } catch (e) { data = null; }
+    if (!res.ok) {
+      const err = new Error((data && data.error) || 'درخواست به سرور ناموفق بود.');
+      err.status = res.status;
+      throw err;
+    }
+    return data || {};
+  }
+
+  async function uploadFile(file) {
+    let res;
+    try {
+      res = await fetch('/api/upload', {
+        method: 'POST',
+        credentials: 'same-origin',
+        headers: {
+          'content-type': file.type || 'application/octet-stream',
+          'x-file-name': encodeURIComponent(file.name || 'file')
+        },
+        body: file
+      });
+    } catch (e) {
+      throw new Error('ارتباط با سرور برقرار نشد.');
+    }
+    let data = null;
+    try { data = await res.json(); } catch (e) { data = null; }
+    if (!res.ok) throw new Error((data && data.error) || 'آپلود فایل ممکن نشد.');
+    return data;
+  }
+
+  // ---------------- bootstrap / bootstrap merge ----------------
+  function applyBootstrap(b, opts) {
+    opts = opts || {};
+    if (!b) return;
+    if (b.user) state.me = b.user;
+    state.users = b.users || {};
+    state.groups = b.groups || {};
+    state.tracks = b.tracks || {};
+    state.playlists = b.playlists || {};
+    state.reads = b.reads || {};
+    state.favs = Array.isArray(b.favs) ? b.favs : [];
+    state.unread = b.unread || {};
+    state.lives = b.lives || {};
+    if (!opts.keepMessages) {
+      state.messages = {};
+      state.loadedGroups = {};
+    }
+    if (state.me) state.users[state.me.id] = state.me;
+  }
+
+  async function refreshBootstrap(keepMessages) {
+    const b = await api('GET', '/api/bootstrap');
+    applyBootstrap(b, { keepMessages: !!keepMessages });
+    return b;
+  }
+
+  function init() {
+    return api('GET', '/api/me').then(function (r) {
+      state.me = r.user;
+      return api('GET', '/api/bootstrap');
+    }).then(function (b) {
+      applyBootstrap(b);
+      connectSocket();
+    }).catch(function (e) {
+      if (e && e.status === 401) { state.me = null; return; }
+      throw e;
+    });
+  }
+
+  // ---------------- auth ----------------
+  function currentUserId() { return state.me ? state.me.id : null; }
+  function currentUser() {
+    if (!state.me) return null;
+    return state.users[state.me.id] || state.me;
+  }
+
+  function setSession(userId) {
+    if (userId) return;
+    resetState();
+    disconnectSocket();
+    api('POST', '/api/auth/logout', {}).catch(function () { /* ignore */ });
+  }
+
+  async function login(username, password) {
+    const r = await api('POST', '/api/auth/login', { username: username, password: password });
+    state.me = r.user;
+    applyBootstrap(r.bootstrap);
+    connectSocket();
+    return r.user;
+  }
+
+  async function register(data) {
+    const r = await api('POST', '/api/auth/register', {
+      username: data.username, displayName: data.displayName, password: data.password,
+      avatarEmoji: data.avatarEmoji
+    });
+    state.me = r.user;
+    applyBootstrap(r.bootstrap);
+    connectSocket();
+    return r.user;
+  }
+
+  async function changePassword(userId, currentPw, newPw) {
+    if (String(newPw || '').length < 6) throw new Error('رمز عبور جدید باید حداقل ۶ نویسه باشد.');
+    await api('POST', '/api/me/password', { current: String(currentPw || ''), next: String(newPw) });
+    return true;
+  }
+
+  async function updateProfile(userId, patch) {
+    const r = await api('PATCH', '/api/me', patch || {});
+    if (r.user) {
+      state.users[r.user.id] = r.user;
+      if (state.me && state.me.id === r.user.id) state.me = r.user;
+    }
+    sendPresence();
+    return r.user;
+  }
+
+  function getUser(id) { return (id && state.users && state.users[id]) || null; }
+  function getGroup(id) { return (id && state.groups && state.groups[id]) || null; }
+  function roleOf(group, userId) { return group && group.members && group.members[userId] ? group.members[userId].role : null; }
+  function isAdmin(group, userId) { const r = roleOf(group, userId); return r === 'owner' || r === 'admin'; }
+  function memberCount(group) { return group && group.members ? Object.keys(group.members).length : 0; }
+  function getMembers(group) {
+    if (!group) return [];
+    const order = { owner: 0, admin: 1, member: 2 };
+    return Object.keys(group.members).map(function (uid) {
+      const u = state.users[uid];
+      if (!u) return null;
+      return { user: u, role: group.members[uid].role, joinedAt: group.members[uid].joinedAt || 0 };
+    }).filter(Boolean).sort(function (a, b) {
+      return (order[a.role] - order[b.role]) || a.user.displayName.localeCompare(b.user.displayName, 'fa');
+    });
+  }
+  function userGroups(userId) {
+    return Object.keys(state.groups).map(function (id) { return state.groups[id]; })
+      .filter(function (g) { return !!roleOf(g, userId); })
+      .sort(function (a, b) { return (b.createdAt || 0) - (a.createdAt || 0); });
+  }
+  function publicGroups(userId) {
+    return Object.keys(state.groups).map(function (id) { return state.groups[id]; })
+      .filter(function (g) { return g.visibility === 'public' && !roleOf(g, userId); })
+      .sort(function (a, b) { return memberCount(b) - memberCount(a); });
+  }
+  function findGroupByInvite(code) {
+    const c = String(code || '').trim().toUpperCase();
+    if (!c) return null;
+    return Object.keys(state.groups).map(function (id) { return state.groups[id]; })
+      .find(function (g) { return String(g.inviteCode || '').toUpperCase() === c; }) || null;
+  }
+
+  // ---------------- group loading ----------------
+  function mergeMessagesMap(map) {
+    if (!map) return;
+    Object.keys(map).forEach(function (cid) { state.messages[cid] = map[cid] || []; });
+  }
+
+  async function ensureGroup(groupId) {
+    if (!groupId) return null;
+    if (state.loadedGroups[groupId] && state.groups[groupId]) return state.groups[groupId];
+    const r = await api('GET', '/api/groups/' + encodeURIComponent(groupId) + '/data');
+    if (r.group) state.groups[r.group.id] = r.group;
+    if (r.tracks) state.tracks[groupId] = r.tracks;
+    if (r.playlists) state.playlists[groupId] = r.playlists;
+    mergeMessagesMap(r.messages);
+    state.loadedGroups[groupId] = true;
+    return state.groups[groupId];
+  }
+
+  // ---------------- groups ----------------
+  async function createGroup(ownerId, data) {
+    const r = await api('POST', '/api/groups', {
+      id: U.uid('g'), name: data.name, icon: data.icon, color: data.color,
+      description: data.description, visibility: data.visibility
+    });
+    if (r.bootstrap) applyBootstrap(r.bootstrap, { keepMessages: true });
+    if (r.group) state.groups[r.group.id] = r.group;
+    if (r.messages) mergeMessagesMap(r.messages);
+    if (r.group) {
+      state.tracks[r.group.id] = r.tracks || [];
+      state.loadedGroups[r.group.id] = true;
+    }
+    return r.group;
+  }
+
+  async function updateGroup(groupId, actorId, patch) {
+    const r = await api('PATCH', '/api/groups/' + encodeURIComponent(groupId), patch || {});
+    if (r.group) state.groups[r.group.id] = r.group;
+    return state.groups[groupId];
+  }
+
+  async function joinGroup(groupId, userId) {
+    const r = await api('POST', '/api/groups/' + encodeURIComponent(groupId) + '/join', {});
+    if (r.group) state.groups[r.group.id] = r.group;
+    if (r.tracks) state.tracks[r.group.id] = r.tracks;
+    if (r.playlists) state.playlists[r.group.id] = r.playlists;
+    if (r.messages) { mergeMessagesMap(r.messages); state.loadedGroups[r.group.id] = true; }
+    return r.group;
+  }
+
+  async function joinByInvite(code, userId) {
+    const r = await api('POST', '/api/groups/join', { code: String(code || '').trim() });
+    if (r.group) state.groups[r.group.id] = r.group;
+    if (r.tracks) state.tracks[r.group.id] = r.tracks;
+    if (r.playlists) state.playlists[r.group.id] = r.playlists;
+    if (r.messages) { mergeMessagesMap(r.messages); state.loadedGroups[r.group.id] = true; }
+    return { group: r.group, already: !!r.already };
+  }
+
+  async function regenerateInvite(groupId, actorId) {
+    const r = await api('POST', '/api/groups/' + encodeURIComponent(groupId) + '/invite/regenerate', {});
+    if (r.group) state.groups[r.group.id] = r.group;
+    return r.code;
+  }
+
+  async function leaveGroup(groupId, userId) {
+    await api('POST', '/api/groups/' + encodeURIComponent(groupId) + '/leave', {});
+    delete state.groups[groupId];
+  }
+
+  async function deleteGroup(groupId, actorId) {
+    await api('DELETE', '/api/groups/' + encodeURIComponent(groupId));
+    delete state.groups[groupId];
+    delete state.tracks[groupId];
+    delete state.playlists[groupId];
+  }
+
+  async function setMemberRole(groupId, actorId, targetId, role) {
+    const r = await api('POST', '/api/groups/' + encodeURIComponent(groupId) + '/members/' + encodeURIComponent(targetId) + '/role', { role: role });
+    if (r.group) state.groups[r.group.id] = r.group;
+  }
+
+  async function kickMember(groupId, actorId, targetId) {
+    const r = await api('DELETE', '/api/groups/' + encodeURIComponent(groupId) + '/members/' + encodeURIComponent(targetId));
+    if (r.group) state.groups[r.group.id] = r.group;
+  }
+
+  async function transferOwnership(groupId, actorId, targetId) {
+    const r = await api('POST', '/api/groups/' + encodeURIComponent(groupId) + '/members/' + encodeURIComponent(targetId) + '/owner', {});
+    if (r.group) state.groups[r.group.id] = r.group;
+    return r.group;
+  }
+
+  async function createChannel(groupId, actorId, data) {
+    const r = await api('POST', '/api/groups/' + encodeURIComponent(groupId) + '/channels', {
+      id: U.uid('ch'), name: data.name, type: data.type, topic: data.topic
+    });
+    if (r.group) state.groups[r.group.id] = r.group;
+    if (r.messages) mergeMessagesMap(r.messages);
+    return r.channel;
+  }
+
+  async function updateChannel(groupId, channelId, actorId, patch) {
+    const r = await api('PATCH', '/api/groups/' + encodeURIComponent(groupId) + '/channels/' + encodeURIComponent(channelId), patch || {});
+    if (r.group) state.groups[r.group.id] = r.group;
+    return r.channel;
+  }
+
+  async function deleteChannel(groupId, channelId, actorId) {
+    const r = await api('DELETE', '/api/groups/' + encodeURIComponent(groupId) + '/channels/' + encodeURIComponent(channelId));
+    if (r.group) state.groups[r.group.id] = r.group;
+    delete state.messages[channelId];
+  }
+
+  // ---------------- messages ----------------
+  function getMessages(channelId) { return state.messages[channelId] || []; }
+  function getMessage(channelId, msgId) {
+    return getMessages(channelId).find(function (m) { return m.id === msgId; }) || null;
+  }
+
+  function upsertMessage(m) {
+    if (!m || !m.channelId) return;
+    const list = state.messages[m.channelId] = state.messages[m.channelId] || [];
+    const i = list.findIndex(function (x) { return x.id === m.id; });
+    if (i === -1) list.push(m); else list[i] = m;
+  }
+
+  function removeMessage(channelId, msgId) {
+    const list = state.messages[channelId];
+    if (!list) return;
+    const i = list.findIndex(function (x) { return x.id === msgId; });
+    if (i !== -1) list.splice(i, 1);
+  }
+
+  async function sendMessage(channelId, groupId, authorId, data) {
+    data = data || {};
+    const content = String(data.content || '').trim();
+    if (!content && !data.attachment) throw new Error('پیام خالی است.');
+    if (content.length > 2000) throw new Error('پیام خیلی طولانی است (حداکثر ۲۰۰۰ نویسه).');
+    const r = await api('POST', '/api/channels/' + encodeURIComponent(channelId) + '/messages', {
+      id: U.uid('m'), content: content, replyTo: data.replyTo || null, attachment: data.attachment || null
+    });
+    upsertMessage(r.message);
+    events.emit('db:remote', { scope: 'messages', groupId: groupId, channelId: channelId, message: r.message, kind: 'new' });
+    return r.message;
+  }
+
+  async function editMessage(channelId, msgId, actorId, content) {
+    content = String(content || '').trim();
+    if (!content) throw new Error('متن پیام نمی‌تواند خالی باشد.');
+    const r = await api('PATCH', '/api/channels/' + encodeURIComponent(channelId) + '/messages/' + encodeURIComponent(msgId), { content: content });
+    upsertMessage(r.message);
+    if (r.message) events.emit('db:remote', { scope: 'messages', groupId: r.message.groupId, channelId: channelId, message: r.message, kind: 'update' });
+    return r.message;
+  }
+
+  async function deleteMessage(channelId, msgId, actorId) {
+    const m = getMessage(channelId, msgId);
+    await api('DELETE', '/api/channels/' + encodeURIComponent(channelId) + '/messages/' + encodeURIComponent(msgId));
+    removeMessage(channelId, msgId);
+    events.emit('db:remote', { scope: 'messages', groupId: m ? m.groupId : null, channelId: channelId, messageId: msgId, kind: 'delete' });
+  }
+
+  async function toggleReaction(channelId, msgId, userId, emoji) {
+    const r = await api('POST', '/api/channels/' + encodeURIComponent(channelId) + '/messages/' + encodeURIComponent(msgId) + '/reactions', { emoji: emoji });
+    upsertMessage(r.message);
+    if (r.message) events.emit('db:remote', { scope: 'messages', groupId: r.message.groupId, channelId: channelId, message: r.message, kind: 'update' });
+    return r.message;
+  }
+
+  async function togglePin(channelId, msgId, actorId) {
+    const r = await api('POST', '/api/channels/' + encodeURIComponent(channelId) + '/messages/' + encodeURIComponent(msgId) + '/pin', {});
+    const m = getMessage(channelId, msgId);
+    if (m) { m.pinned = !!r.pinned; if (!r.pinned) delete m.pinned; }
+    events.emit('db:remote', { scope: 'messages', groupId: m ? m.groupId : null, channelId: channelId, message: m, kind: 'update' });
+    return !!r.pinned;
+  }
+
+  // ---------------- tracks ----------------
+  function getTracks(groupId) { return state.tracks[groupId] || []; }
+
+  async function addTrack(groupId, userId, data) {
+    const r = await api('POST', '/api/groups/' + encodeURIComponent(groupId) + '/tracks', {
+      id: U.uid('t'), title: data.title, artist: data.artist, url: data.url || '',
+      blobKey: data.blobKey || '', fileName: data.fileName || '', duration: data.duration || 0,
+      cover: typeof data.cover === 'number' ? data.cover : undefined, emoji: data.emoji || '🎵'
+    });
+    state.tracks[groupId] = r.tracks || [];
+    events.emit('db:remote', { scope: 'tracks', groupId: groupId });
+    return r.track;
+  }
+
+  async function updateTrack(groupId, trackId, actorId, patch) {
+    const r = await api('PATCH', '/api/groups/' + encodeURIComponent(groupId) + '/tracks/' + encodeURIComponent(trackId), patch || {});
+    state.tracks[groupId] = r.tracks || [];
+    events.emit('db:remote', { scope: 'tracks', groupId: groupId });
+    return r.track;
+  }
+
+  async function deleteTrack(groupId, trackId, actorId) {
+    const r = await api('DELETE', '/api/groups/' + encodeURIComponent(groupId) + '/tracks/' + encodeURIComponent(trackId));
+    state.tracks[groupId] = r.tracks || [];
+    events.emit('db:remote', { scope: 'tracks', groupId: groupId });
+  }
+
+  function canEditTrack(group, track, userId) {
+    return !!group && (track.addedBy === userId || isAdmin(group, userId));
+  }
+
+  // ---------------- playlists ----------------
+  function getPlaylists(groupId) { return state.playlists[groupId] || []; }
+  function getPlaylist(groupId, playlistId) {
+    return getPlaylists(groupId).find(function (p) { return p.id === playlistId; }) || null;
+  }
+
+  async function createPlaylist(groupId, userId, data) {
+    const r = await api('POST', '/api/groups/' + encodeURIComponent(groupId) + '/playlists', {
+      id: U.uid('pl'), name: data.name, cover: typeof data.cover === 'number' ? data.cover : 0, emoji: data.emoji || '🎵'
+    });
+    state.playlists[groupId] = r.playlists || [];
+    events.emit('db:remote', { scope: 'playlists', groupId: groupId });
+    return r.playlist;
+  }
+
+  async function updatePlaylist(groupId, playlistId, userId, patch) {
+    const r = await api('PATCH', '/api/groups/' + encodeURIComponent(groupId) + '/playlists/' + encodeURIComponent(playlistId), patch || {});
+    state.playlists[groupId] = r.playlists || [];
+    events.emit('db:remote', { scope: 'playlists', groupId: groupId });
+    return r.playlist;
+  }
+
+  async function deletePlaylist(groupId, playlistId, userId) {
+    const r = await api('DELETE', '/api/groups/' + encodeURIComponent(groupId) + '/playlists/' + encodeURIComponent(playlistId));
+    state.playlists[groupId] = r.playlists || [];
+    events.emit('db:remote', { scope: 'playlists', groupId: groupId });
+  }
+
+  async function addTrackToPlaylist(groupId, playlistId, userId, trackId) {
+    const r = await api('POST', '/api/groups/' + encodeURIComponent(groupId) + '/playlists/' + encodeURIComponent(playlistId) + '/tracks', { trackId: trackId });
+    state.playlists[groupId] = r.playlists || [];
+    events.emit('db:remote', { scope: 'playlists', groupId: groupId });
+    return r.playlist;
+  }
+
+  async function removeTrackFromPlaylist(groupId, playlistId, userId, trackId) {
+    const r = await api('DELETE', '/api/groups/' + encodeURIComponent(groupId) + '/playlists/' + encodeURIComponent(playlistId) + '/tracks/' + encodeURIComponent(trackId));
+    state.playlists[groupId] = r.playlists || [];
+    events.emit('db:remote', { scope: 'playlists', groupId: groupId });
+    return r.playlist;
+  }
+
+  // ---------------- reads / favorites ----------------
+  function getReads(userId) { return state.reads; }
+
+  function markRead(userId, channelId) {
+    if (!userId || !channelId) return;
+    const now = Date.now();
+    if (state.reads[channelId] && now - state.reads[channelId] < 1500) return;
+    state.reads[channelId] = now;
+    state.unread[channelId] = { count: 0, mentions: 0 };
+    api('POST', '/api/reads', { channelId: channelId }).catch(function () { /* ignore */ });
+  }
+
+  function getUnread(userId, channelId, user) {
+    const r = state.unread[channelId];
+    return r ? { count: r.count || 0, mentions: r.mentions || 0 } : { count: 0, mentions: 0 };
+  }
+  function getGroupUnread(userId, group, user) {
+    let count = 0, mentions = 0;
+    if (!group) return { count: 0, mentions: 0 };
+    Object.keys(group.channels || {}).forEach(function (cid) {
+      const r = getUnread(userId, cid, user);
+      count += r.count; mentions += r.mentions;
+    });
+    return { count: count, mentions: mentions };
+  }
+  function getFavs(userId) { return state.favs || []; }
+  function toggleFav(userId, trackId) {
+    const list = state.favs || (state.favs = []);
+    const i = list.indexOf(trackId);
+    let added;
+    if (i === -1) { list.push(trackId); added = true; } else { list.splice(i, 1); added = false; }
+    api('POST', '/api/favs', { trackId: trackId, value: added }).catch(function (e) {
+      U.toast((e && e.message) || 'ثبت علاقه‌مندی ممکن نشد.', 'error');
+    });
+    return added;
+  }
+
+  // ---------------- live sessions ----------------
+  function getLive(stageId) {
+    const s = state.lives[stageId];
+    if (!s) return null;
+    if (Date.now() - (s.updatedAt || 0) > LIVE_STALE) return null;
+    return s;
+  }
+  function setLive(stageId, session) {
+    state.lives[stageId] = session;
+    if (wsOpen()) wsSend({ t: 'live:update', stageId: stageId, session: session });
+    else api('POST', '/api/stages/' + encodeURIComponent(stageId) + '/live', { session: session }).catch(function () { /* ignore */ });
+  }
+  async function claimLive(stageId, session) {
+    const r = await api('POST', '/api/stages/' + encodeURIComponent(stageId) + '/live', { session: session });
+    if (r.session) state.lives[stageId] = r.session;
+    return r.session || session;
+  }
+  function endLive(stageId) {
+    const existed = !!state.lives[stageId];
+    delete state.lives[stageId];
+    if (wsOpen()) wsSend({ t: 'live:end', stageId: stageId });
+    else api('DELETE', '/api/stages/' + encodeURIComponent(stageId) + '/live').catch(function () { /* ignore */ });
+    return existed;
+  }
+  function activeLives() {
+    const out = {};
+    const now = Date.now();
+    Object.keys(state.lives).forEach(function (sid) {
+      const s = state.lives[sid];
+      if (s && now - (s.updatedAt || 0) <= LIVE_STALE) out[sid] = s;
+    });
+    return out;
+  }
+
+  // ---------------- presence ----------------
+  let localStageId = null;
+
+  function currentStatusForPresence() {
+    const u = currentUser();
+    if (!u) return null;
+    return u.status || 'online';
+  }
+  function sendPresence() {
+    if (!state.me) return;
+    wsSend({ t: 'presence', status: currentStatusForPresence() || 'online', stageId: localStageId });
+  }
+  const presence = (MR.presence = {
+    kick: function () { sendPresence(); },
+    setStage: function (stageId) {
+      const next = stageId || null;
+      if (localStageId === next) return;
+      localStageId = next;
+      sendPresence();
+    },
+    getStage: function () { return localStageId; },
+    statusOf: function (userId) {
+      const u = getUser(userId);
+      if (!u) return 'offline';
+      if (userId === currentUserId()) return u.status === 'invisible' ? 'offline' : (u.status || 'online');
+      return state.presence.users[userId] || 'offline';
+    },
+    isOnline: function (userId) { return presence.statusOf(userId) !== 'offline'; },
+    stageUsers: function (stageId) {
+      const ids = state.presence.stages[stageId] || [];
+      return ids.map(function (id) { return getUser(id); }).filter(Boolean);
+    }
+  });
+
+  // ---------------- websocket ----------------
+  let ws = null;
+  let wsRetryTimer = null;
+  let pingTimer = null;
+
+  function wsOpen() { return !!(ws && ws.readyState === 1); }
+  function wsSend(obj) {
+    if (!wsOpen()) return false;
+    try { ws.send(JSON.stringify(obj)); return true; } catch (e) { return false; }
+  }
+
+  function connectSocket() {
+    if (!state.me) return;
+    if (ws && (ws.readyState === 0 || ws.readyState === 1)) return;
+    const proto = location.protocol === 'https:' ? 'wss:' : 'ws:';
+    let sock;
+    try { sock = new WebSocket(proto + '//' + location.host + '/ws'); }
+    catch (e) { scheduleReconnect(); return; }
+    ws = sock;
+    sock.onopen = function () {
+      state.connected = true;
+      sendPresence();
+    };
+    sock.onmessage = function (ev) {
+      let m = null;
+      try { m = JSON.parse(ev.data); } catch (e) { return; }
+      if (m) handleSocket(m);
+    };
+    sock.onclose = function () {
+      if (ws === sock) ws = null;
+      state.connected = false;
+      if (state.me) scheduleReconnect();
+    };
+    sock.onerror = function () { /* handled by onclose */ };
+    if (!pingTimer) {
+      pingTimer = setInterval(function () {
+        if (wsOpen()) wsSend({ t: 'ping' });
+      }, 20000);
+    }
+  }
+
+  function disconnectSocket() {
+    clearTimeout(wsRetryTimer);
+    if (ws) {
+      try { ws.onclose = null; ws.close(); } catch (e) { /* ignore */ }
+      ws = null;
+    }
+    state.connected = false;
+  }
+
+  function scheduleReconnect() {
+    clearTimeout(wsRetryTimer);
+    wsRetryTimer = setTimeout(function () {
+      if (!state.me) return;
+      refreshBootstrap(true).then(function () {
+        events.emit('db:remote', { scope: 'all' });
+        connectSocket();
+      }).catch(function () { connectSocket(); });
+    }, 2500);
+  }
+
+  function maybeBumpUnread(ev) {
+    if (!ev || ev.kind !== 'new') return;
+    const me = state.me;
+    const m = ev.message;
+    if (!me || !m || m.authorId === me.id || m.system) return;
+    const appState = MR.app && MR.app.state;
+    if (appState && appState.view === 'group' && appState.channelKey === m.channelId) return;
+    const entry = state.unread[m.channelId] = state.unread[m.channelId] || { count: 0, mentions: 0 };
+    entry.count++;
+    const c = String(m.content || '');
+    const uname = String(me.username || '').toLowerCase();
+    if ((uname && c.toLowerCase().indexOf('@' + uname) !== -1) || (me.displayName && c.indexOf('@' + me.displayName) !== -1)) entry.mentions++;
+  }
+
+  function applyRemote(ev) {
+    if (!ev) return;
+    const scope = ev.scope;
+    if (scope === 'messages') {
+      if (ev.kind === 'delete') removeMessage(ev.channelId, ev.messageId);
+      else upsertMessage(ev.message);
+      maybeBumpUnread(ev);
+      events.emit('db:remote', ev);
+      return;
+    }
+    if (scope === 'tracks') {
+      state.tracks[ev.groupId] = ev.tracks || [];
+      events.emit('db:remote', { scope: 'tracks', groupId: ev.groupId });
+      return;
+    }
+    if (scope === 'playlists') {
+      state.playlists[ev.groupId] = ev.playlists || [];
+      events.emit('db:remote', { scope: 'playlists', groupId: ev.groupId });
+      return;
+    }
+    if (scope === 'group') {
+      if (ev.group) state.groups[ev.groupId] = ev.group;
+      events.emit('db:remote', { scope: 'group', groupId: ev.groupId });
+      return;
+    }
+    if (scope === 'group-deleted') {
+      delete state.groups[ev.groupId];
+      events.emit('db:remote', { scope: 'all', groupId: ev.groupId });
+      return;
+    }
+    if (scope === 'users') {
+      if (ev.user) state.users[ev.user.id] = ev.user;
+      if (state.me && ev.user && ev.user.id === state.me.id) state.me = ev.user;
+      events.emit('db:remote', { scope: 'users' });
+      return;
+    }
+    if (scope === 'public') {
+      refreshBootstrap(true).then(function () {
+        events.emit('db:remote', { scope: 'all' });
+      }).catch(function () { /* ignore */ });
+    }
+  }
+
+  function handleSocket(m) {
+    if (!m || !m.t) return;
+    if (m.t === 'presence') {
+      state.presence = { users: m.users || {}, stages: m.stages || {} };
+      events.emit('presence');
+      return;
+    }
+    if (m.t === 'typing') { events.emit('typing', m); return; }
+    if (m.t === 'event') { applyRemote(m); return; }
+    if (m.t === 'live:update') {
+      if (m.session) state.lives[m.stageId] = m.session;
+      events.emit('live:update', m);
+      return;
+    }
+    if (m.t === 'live:end') {
+      delete state.lives[m.stageId];
+      events.emit('live:end', m);
+      events.emit('live:changed', { stageId: m.stageId, ended: true });
+      return;
+    }
+    if (m.t === 'live:reaction') { events.emit('live:reaction', m); return; }
+    if (m.t === 'live:rejected') {
+      if (m.error) U.toast(m.error, 'error');
+      events.emit('live:rejected', m);
+    }
+  }
+
+  // ---------------- bus bridge (typing / reactions) ----------------
+  function sendBus(obj) {
+    if (!obj || !obj.type) return;
+    if (obj.type === 'typing') {
+      wsSend({ t: 'typing', channelId: obj.channelId, groupId: obj.groupId });
+      return;
+    }
+    if (obj.type === 'live:reaction') {
+      wsSend({ t: 'live:reaction', stageId: obj.stageId, groupId: obj.groupId, emoji: obj.emoji });
+    }
+  }
+
+  function makeInviteCode(name) {
+    let prefix = String(name || 'ROOM').replace(/[^a-zA-Z0-9]/g, '').slice(0, 4).toUpperCase();
+    if (prefix.length < 2) prefix = 'ROOM';
+    const chars = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
+    let tail = '';
+    for (let i = 0; i < 4; i++) tail += chars.charAt(Math.floor(Math.random() * chars.length));
+    return prefix + '-' + tail;
+  }
+
+  // keepalive presence (stage membership) while connected
+  if (typeof setInterval !== 'undefined') {
+    setInterval(function () {
+      if (state.me && wsOpen()) sendPresence();
+    }, 10000);
+  }
+
+  window.addEventListener('pagehide', function () {
+    try {
+      if (MR.player && MR.player.isHost && MR.player.isHost()) MR.player.endLive();
+      wsSend({ t: 'presence', status: currentStatusForPresence() || 'online', stageId: null });
+    } catch (e) { /* ignore */ }
+  });
+
+  // ---------------- media (server uploads) ----------------
+  const media = (MR.media = {
+    putAudio: function (file) { return uploadFile(file).then(function (r) { return r.blobKey; }); },
+    uploadFile: uploadFile,
+    getAudioUrl: function (key) {
+      if (!key) return Promise.reject(new Error('فایل صوتی پیدا نشد.'));
+      return Promise.resolve('/media/' + encodeURIComponent(key));
+    },
+    removeAudio: function () { return Promise.resolve(); }
+  });
+
+  function get() {
+    return { users: state.users, groups: state.groups, messages: state.messages, tracks: state.tracks };
+  }
+  function fresh() { return get(); }
+
+  MR.db = {
+    TAB_ID: TAB_ID, LIVE_STALE: LIVE_STALE,
+    init: init, get: get, fresh: fresh,
+    currentUserId: currentUserId, currentUser: currentUser, setSession: setSession,
+    register: register, login: login, changePassword: changePassword, updateProfile: updateProfile,
+    getUser: getUser, getGroup: getGroup, roleOf: roleOf, isAdmin: isAdmin, memberCount: memberCount,
+    getMembers: getMembers, userGroups: userGroups, publicGroups: publicGroups, findGroupByInvite: findGroupByInvite,
+    ensureGroup: ensureGroup, refreshBootstrap: refreshBootstrap,
+    createGroup: createGroup, updateGroup: updateGroup, joinGroup: joinGroup, joinByInvite: joinByInvite,
+    regenerateInvite: regenerateInvite, leaveGroup: leaveGroup, deleteGroup: deleteGroup,
+    setMemberRole: setMemberRole, kickMember: kickMember, transferOwnership: transferOwnership,
+    createChannel: createChannel, updateChannel: updateChannel, deleteChannel: deleteChannel,
+    getMessages: getMessages, getMessage: getMessage, sendMessage: sendMessage, editMessage: editMessage,
+    deleteMessage: deleteMessage, toggleReaction: toggleReaction, togglePin: togglePin,
+    getTracks: getTracks, addTrack: addTrack, updateTrack: updateTrack, deleteTrack: deleteTrack, canEditTrack: canEditTrack,
+    getPlaylists: getPlaylists, getPlaylist: getPlaylist,
+    createPlaylist: createPlaylist, updatePlaylist: updatePlaylist, deletePlaylist: deletePlaylist,
+    addTrackToPlaylist: addTrackToPlaylist, removeTrackFromPlaylist: removeTrackFromPlaylist,
+    getReads: getReads, markRead: markRead, getUnread: getUnread, getGroupUnread: getGroupUnread,
+    getFavs: getFavs, toggleFav: toggleFav,
+    getLive: getLive, setLive: setLive, claimLive: claimLive, endLive: endLive, activeLives: activeLives,
+    sendBus: sendBus, makeInviteCode: makeInviteCode, uploadFile: uploadFile
+  };
+})();
