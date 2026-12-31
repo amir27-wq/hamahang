@@ -772,6 +772,18 @@ function handleMeetMessage(ws, conn, m) {
     const to = String(m.to || '');
     if (!room || !to || to === conn.userId || !room.participants.has(to)) return;
     conns.forEach((c, ows) => { if (c.userId === to) send(ows, { t: 'rtc:signal', from: conn.userId, data: m.data || {} }); });
+    return;
+  }
+  // رلهٔ صدای جایگزین وقتی اتصال مستقیم WebRTC بین دو شبکه برقرار نمی‌شود (از همان WebSocket عبور می‌کند)
+  if (m.t === 'meet:relay') {
+    const room = conn.meet ? meetRooms.get(conn.meet) : null;
+    const to = String(m.to || '');
+    const data = typeof m.data === 'string' ? m.data : '';
+    if (!room || !to || to === conn.userId || !room.participants.has(to) || !data || data.length > 24000) return;
+    conns.forEach((c, ows) => {
+      if (c.userId === to && c.meet === room.id) send(ows, { t: 'meet:relay', from: conn.userId, data });
+    });
+    return;
   }
 }
 

@@ -68,6 +68,10 @@
     rawMic: null,
     camTrack: null,
     screenTrack: null,
+    relayCap: null,
+    relayAcc: null,
+    relayRecv: {},
+    relayPeers: {},
     audioCtx: null,
     localVideoEl: null,
     peers: {},
@@ -188,7 +192,10 @@
     if (!ST.joined) return;
     ensurePipelineTrack();
     attachAllAnalysers();
-    Object.keys(ST.peers).forEach(function (uid) { routePeerAudio(ST.peers[uid]); });
+    Object.keys(ST.peers).forEach(function (uid) {
+      routePeerAudio(ST.peers[uid]);
+      if (ST.peers[uid] && ST.peers[uid].relay) ensureRelayCapture();
+    });
     retryPlayMedia();
   }
 
@@ -803,6 +810,7 @@
     ST.knownPeers = {};
     ST.peerRetries = {};
     ST.peerSeen = {};
+    try { destroyRelay(); } catch (e) { /* ignore */ }
     (m.room.participants || []).forEach(function (p) { if (p.userId !== ST.selfId) ST.knownPeers[p.userId] = true; });
     ST.micRequests = {};
     ST.micOn = false; ST.camOn = false; ST.sharing = false; ST.hand = false; ST.pendingMicReq = false;
@@ -894,6 +902,7 @@
       analyserSource: null, analyser: null, gainSource: null, gain: null,
       remoteAudioTrack: null,
       useWebAudio: false, playFail: 0, lastCheckAt: 0, lastElTime: -1,
+      createdAt: Date.now(), relay: !!ST.relayPeers[uid], relayGain: null,
       muted: pref.muted, volume: pref.volume, hasVideo: false, speakingAt: 0
     };
     ST.peers[uid] = peer;
@@ -994,6 +1003,190 @@
     } catch (e) { /* ignore */ }
   }
 
+  // =========================================================================
+  // رلهٔ صدای WebSocket — وقتی اتصال مستقیم WebRTC بین دو شبکه برقرار نمی‌شود
+  // (وای‌فای/دیتا، اپراتورها و کشورهای مختلف) صدا از همان WebSocket سایت رد می‌شود
+  // =========================================================================
+  const RELAY_RATE = 16000;
+  const RELAY_FRAME = 1280; // ~80ms at 16kHz
+
+  function pcm16FromFloat(float32, rate) {
+    const ratio = rate / RELAY_RATE;
+    const outLen = Math.max(1, Math.floor(float32.length / ratio));
+    const out = new Int16Array(outLen);
+    for (let i = 0; i < outLen; i++) {
+      const start = Math.floor(i * ratio);
+      const end = Math.min(float32.length, Math.max(start + 1, Math.floor((i + 1) * ratio)));
+      let sum = 0, n = 0;
+      for (let k = start; k < end; k++) { sum += float32[k]; n++; }
+      let v = n ? sum / n : 0;
+      v = Math.max(-1, Math.min(1, v));
+      out[i] = v < 0 ? Math.round(v * 0x8000) : Math.round(v * 0x7fff);
+    }
+    return out;
+  }
+
+  function b64FromInt16(i16) {
+    const bytes = new Uint8Array(i16.buffer, i16.byteOffset, i16.byteLength);
+    let bin = '';
+    for (let i = 0; i < bytes.length; i += 0x8000) {
+      bin += String.fromCharCode.apply(null, bytes.subarray(i, Math.min(bytes.length, i + 0x8000)));
+    }
+    return btoa(bin);
+  }
+
+  function int16FromB64(b64) {
+    const bin = atob(b64);
+    const len = bin.length - (bin.length % 2);
+    const bytes = new Uint8Array(len);
+    for (let i = 0; i < len; i++) bytes[i] = bin.charCodeAt(i);
+    return new Int16Array(bytes.buffer, 0, len / 2);
+  }
+
+  function destroyRelayCapture() {
+    const rc = ST.relayCap;
+    ST.relayCap = null;
+    ST.relayAcc = null;
+    if (!rc) return;
+    try { rc.proc.onaudioprocess = null; rc.proc.disconnect(); } catch (e) { /* ignore */ }
+    try { rc.mute.disconnect(); } catch (e) { /* ignore */ }
+  }
+
+  function ensureRelayCapture() {
+    if (ST.relayCap) return;
+    const ctx = ST.audioCtx;
+    const p = ST.micPipeline;
+    if (!ctx || !p || !p.src) return;
+    try {
+      const proc = ctx.createScriptProcessor(2048, 1, 1);
+      const mute = ctx.createGain();
+      mute.gain.value = 0;
+      ST.relayAcc = new Int16Array(0);
+      proc.onaudioprocess = function (ev) {
+        if (!ST.micOn || !ST.relayCap) return;
+        const targets = Object.keys(ST.peers).filter(function (u) { return ST.peers[u] && ST.peers[u].relay; });
+        if (!targets.length) return;
+        try {
+          const input = ev.inputBuffer.getChannelData(0);
+          const i16 = pcm16FromFloat(input, ctx.sampleRate);
+          const prev = ST.relayAcc || new Int16Array(0);
+          const merged = new Int16Array(prev.length + i16.length);
+          merged.set(prev, 0);
+          merged.set(i16, prev.length);
+          ST.relayAcc = merged;
+          if (ST.relayAcc.length < RELAY_FRAME) return;
+          const useLen = ST.relayAcc.length - (ST.relayAcc.length % 2);
+          const chunk = ST.relayAcc.subarray(0, useLen);
+          const b64 = b64FromInt16(chunk);
+          ST.relayAcc = new Int16Array(0);
+          targets.forEach(function (u) { send({ t: 'meet:relay', to: u, data: b64 }); });
+        } catch (e) { ST.relayAcc = new Int16Array(0); }
+      };
+      p.src.connect(proc);
+      proc.connect(mute);
+      mute.connect(ctx.destination);
+      ST.relayCap = { proc: proc, mute: mute };
+    } catch (e) {
+      ST.relayCap = null;
+    }
+  }
+
+  function relayGainFor(peer) {
+    if (!peer) return null;
+    if (peer.relayGain) return peer.relayGain;
+    const ctx = ST.audioCtx;
+    if (!ctx) return null;
+    try {
+      const g = ctx.createGain();
+      g.gain.value = peer.muted ? 0 : peer.volume;
+      g.connect(ctx.destination);
+      peer.relayGain = g;
+      return g;
+    } catch (e) { return null; }
+  }
+
+  function enableRelayFor(uid) {
+    if (!uid) return;
+    const peer = ST.peers[uid];
+    ST.relayPeers[uid] = true;
+    if (!peer || peer.relay) return;
+    peer.relay = true;
+    try { if (peer.audioEl) peer.audioEl.muted = true; } catch (e) { /* ignore */ }
+    if (peer.gain) { try { peer.gain.gain.value = 0; } catch (e) { /* ignore */ } }
+    relayGainFor(peer);
+    ensureRelayCapture();
+    scheduleRender();
+  }
+
+  function playRelayChunk(uid, b64) {
+    const peer = ST.peers[uid];
+    const ctx = ST.audioCtx;
+    if (!peer || !ctx || !b64) return;
+    let i16;
+    try { i16 = int16FromB64(b64); } catch (e) { return; }
+    if (!i16.length) return;
+    const f32 = new Float32Array(i16.length);
+    let sum = 0;
+    for (let i = 0; i < i16.length; i++) {
+      const v = i16[i] / 32768;
+      f32[i] = v;
+      sum += v * v;
+    }
+    const rms = Math.sqrt(sum / i16.length);
+    if (rms > 0.018) peer.speakingAt = Date.now();
+    if (ctx.state === 'suspended') { try { const pr = ctx.resume(); if (pr && pr.catch) pr.catch(function () {}); } catch (e) { /* ignore */ } }
+    const g = relayGainFor(peer);
+    if (!g) return;
+    try {
+      const buf = ctx.createBuffer(1, f32.length, RELAY_RATE);
+      buf.getChannelData(0).set(f32);
+      const src = ctx.createBufferSource();
+      src.buffer = buf;
+      src.connect(g);
+      const rs = ST.relayRecv[uid] = ST.relayRecv[uid] || { nextAt: 0, sources: [] };
+      const nowT = ctx.currentTime;
+      if (!rs.nextAt || rs.nextAt < nowT + 0.02) rs.nextAt = nowT + 0.08;
+      if (rs.nextAt > nowT + 0.6) rs.nextAt = nowT + 0.12;
+      src.start(rs.nextAt);
+      rs.nextAt += buf.duration;
+      rs.sources.push(src);
+      if (rs.sources.length > 50) {
+        const old = rs.sources.shift();
+        try { old.stop(); old.disconnect(); } catch (e) { /* ignore */ }
+      }
+      src.onended = function () {
+        const i = rs.sources.indexOf(src);
+        if (i !== -1) rs.sources.splice(i, 1);
+        try { src.disconnect(); } catch (e) { /* ignore */ }
+      };
+    } catch (e) { /* ignore */ }
+  }
+
+  function destroyRelay() {
+    destroyRelayCapture();
+    Object.keys(ST.relayRecv || {}).forEach(function (uid) {
+      const rs = ST.relayRecv[uid];
+      (rs.sources || []).forEach(function (s) { try { s.stop(); s.disconnect(); } catch (e) { /* ignore */ } });
+    });
+    ST.relayRecv = {};
+    ST.relayPeers = {};
+    Object.keys(ST.peers).forEach(function (uid) {
+      const p = ST.peers[uid];
+      if (p && p.relayGain) { try { p.relayGain.disconnect(); } catch (e) { /* ignore */ } p.relayGain = null; }
+    });
+  }
+
+  events.on('meet:relay', function (m) {
+    if (!ST.joined || !m || !m.from || m.from === ST.selfId || !m.data) return;
+    const peer = ST.peers[m.from];
+    if (!peer) return;
+    if (!peer.relay) {
+      enableRelayFor(m.from);
+      peer.relay = true;
+    }
+    playRelayChunk(m.from, m.data);
+  });
+
   // صدای اعضا از طریق یک عنصر <video> مخفی پخش می‌شود (پایدارترین راه در کروم دسکتاپ و سافاری)
   function setupRemoteAudio(peer, track) {
     peer.remoteAudioTrack = track;
@@ -1020,6 +1213,13 @@
   // مسیر پخش: عادی از عنصر مدیا (بدون محدودیت)، برای تقویت بالای ۱۰۰٪ یا وقتی عنصر پخش نمی‌کند از گین WebAudio استفاده می‌شود
   function routePeerAudio(peer) {
     if (!peer) return;
+    if (peer.relay) {
+      const rg = relayGainFor(peer);
+      if (rg) { try { rg.gain.value = peer.muted ? 0 : peer.volume; } catch (e) { /* ignore */ } }
+      if (peer.audioEl) { try { peer.audioEl.muted = true; } catch (e) { /* ignore */ } }
+      if (peer.gain) { try { peer.gain.gain.value = 0; } catch (e) { /* ignore */ } }
+      return;
+    }
     const ctx = ST.audioCtx;
     const canGain = !!(peer.remoteAudioTrack && ctx && ctx.state === 'running');
     const wantGain = canGain && !peer.muted && (peer.volume > 1 || peer.useWebAudio);
@@ -1057,6 +1257,7 @@
     Object.keys(ST.peers).forEach(function (uid) {
       const peer = ST.peers[uid];
       if (!peer || !peer.remoteAudioTrack || !peer.audioEl) return;
+      if (peer.relay) return;
       if (peer.muted || peer.volume === 0) { peer.playFail = 0; return; }
       if (peer.useWebAudio) {
         if (!ctx || ctx.state !== 'running') { peer.useWebAudio = false; routePeerAudio(peer); }
@@ -1128,39 +1329,28 @@
     try { if (peer.gain) peer.gain.disconnect(); } catch (e) { /* ignore */ }
     try { if (peer.videoEl) { peer.videoEl.srcObject = null; peer.videoEl.remove(); } } catch (e) { /* ignore */ }
     try { if (peer.audioEl) { peer.audioEl.srcObject = null; peer.audioEl.remove(); } } catch (e) { /* ignore */ }
+    try { if (peer.relayGain) { peer.relayGain.disconnect(); peer.relayGain = null; } } catch (e) { /* ignore */ }
+    const rr = ST.relayRecv ? ST.relayRecv[uid] : null;
+    if (rr) {
+      (rr.sources || []).forEach(function (s) { try { s.stop(); s.disconnect(); } catch (e) { /* ignore */ } });
+      delete ST.relayRecv[uid];
+    }
+    delete ST.relayPeers[uid];
     delete ST.peers[uid];
     delete ST.localPeerQuality[uid];
     scheduleRender();
   }
 
-  // اگر اتصال به عضو دیگر برقرار نشد یا قطع شد، دوباره تلاش می‌شود تا صدا وصل شود
+  // وقتی اتصال مستقیم WebRTC برقرار نشد یا قطع شد، صدا خودکار روی رلهٔ WebSocket می‌رود
   function schedulePeerRetry(peer) {
     if (!peer || !peer.userId) return;
     const uid = peer.userId;
     if (!ST.joined || !participantById(uid)) return;
     if (ST.peers[uid] !== peer) return;
-    const tries = (ST.peerRetries[uid] || 0) + 1;
-    ST.peerRetries[uid] = tries;
-    if (tries > 8) return;
-    const delay = Math.min(6000, 800 * tries);
-    const iAmInitiator = String(ST.selfId) < String(uid);
-    setTimeout(function () {
-      if (!ST.joined || !participantById(uid)) return;
-      const cur = ST.peers[uid];
-      if (cur && cur.pc && cur.pc.connectionState === 'connected') return;
-      if (iAmInitiator) {
-        if (cur && cur.pc && cur.pc.connectionState === 'connected') return;
-        closePeer(uid);
-        if (!ST.peers[uid]) startPeerAsOfferer(uid);
-      } else {
-        if (cur && cur.pc && cur.pc.connectionState === 'connected') return;
-        closePeer(uid);
-        send({ t: 'rtc:signal', to: uid, data: { type: 'need-offer' } });
-      }
-    }, delay);
+    enableRelayFor(uid);
   }
 
-  // عضوهایی که در جلسه هستند ولی هنوز اتصالشان برقرار نشده را دوباره وصل می‌کند
+  // عضوهایی که در جلسه هستند ولی اتصالشان برقرار نشده: اول اتصال مستقیم، بعد از چند ثانیه رلهٔ صدا
   function checkPeerConnections() {
     if (!ST.joined || !ST.room) return;
     const now = Date.now();
@@ -1171,7 +1361,7 @@
       if (!peer || !peer.pc) {
         if (!ST.peerSeen[uid]) ST.peerSeen[uid] = now;
         // اگر بعد از چند ثانیه هنوز هیچ پیشنهادی نرسیده، طرف با شناسهٔ کوچکتر خودش شروع می‌کند
-        if (String(ST.selfId) < String(uid) && now - ST.peerSeen[uid] > 5000 && (ST.peerRetries[uid] || 0) < 6) {
+        if (String(ST.selfId) < String(uid) && now - ST.peerSeen[uid] > 4000 && (ST.peerRetries[uid] || 0) < 4) {
           ST.peerRetries[uid] = (ST.peerRetries[uid] || 0) + 1;
           startPeerAsOfferer(uid);
         }
@@ -1180,12 +1370,9 @@
       ST.peerSeen[uid] = 0;
       const cs = peer.pc.connectionState;
       if (cs === 'connected') { peer.stuckSince = 0; ST.peerRetries[uid] = 0; return; }
+      if (ST.relayPeers[uid]) return;
       if (!peer.stuckSince) peer.stuckSince = now;
-      const iAmInitiator = String(ST.selfId) < String(uid);
-      if (now - peer.stuckSince > (iAmInitiator ? 12000 : 15000)) {
-        peer.stuckSince = now;
-        schedulePeerRetry(peer);
-      }
+      if (now - (peer.createdAt || now) > 6000) enableRelayFor(uid);
     });
   }
 
@@ -1267,6 +1454,7 @@
   }
 
   function destroyMicPipeline() {
+    destroyRelayCapture();
     if (ST.rawMic) {
       try { ST.rawMic.getTracks().forEach(function (t) { t.stop(); }); } catch (e) { /* ignore */ }
       ST.rawMic = null;
@@ -1334,6 +1522,7 @@
       await buildMicPipeline();
       if (ST.micPipeline && ST.micPipeline.track) ST.micPipeline.track.enabled = wasOn;
       Object.keys(ST.peers).forEach(function (uid) { attachLocalTracks(ST.peers[uid]); });
+      if (Object.keys(ST.peers).some(function (u) { return ST.peers[u] && ST.peers[u].relay; })) ensureRelayCapture();
     } catch (e) {
       U.toast('تغییر میکروفون ممکن نشد: ' + ((e && e.message) || ''), 'error');
     }
@@ -1371,6 +1560,7 @@
       });
       send({ t: 'meet:update', mic: true });
       attachAllAnalysers();
+      if (Object.keys(ST.peers).some(function (u) { return ST.peers[u] && ST.peers[u].relay; })) ensureRelayCapture();
     } catch (e) {
       ST.micOn = false;
       U.toast('دسترسی به میکروفون ممکن نشد: ' + ((e && e.message) || 'اجازهٔ میکروفون را بده'), 'error');
@@ -1492,6 +1682,7 @@
   }
 
   function cleanupMedia() {
+    try { destroyRelay(); } catch (e) { /* ignore */ }
     Object.keys(ST.peers).forEach(function (uid) {
       try { send({ t: 'rtc:signal', to: uid, data: { type: 'bye' } }); } catch (e) { /* ignore */ }
       const peer = ST.peers[uid];
