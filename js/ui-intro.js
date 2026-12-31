@@ -15,15 +15,23 @@
     },
     {
       icon: '🎙️', title: 'استیج پخش زنده',
-      text: 'وارد استیج شو و یک آهنگ را پخش کن؛ بقیهٔ اعضا همان لحظه و هماهنگ با تو گوش می‌دهند، واکنش می‌فرستند و در استیج حاضرند.'
+      text: 'وارد استیج شو و یک آهنگ را پخش کن؛ برای شروع همگام تا ۱.۲ ثانیه صبر می‌شود تا همه هم‌زمان بشنوند و با دکمهٔ «واگذاری پخش» می‌توانی کنترل پخش را به عضو دیگری بدهی. واکنش‌های زنده هم که جای خود دارد.'
     },
     {
       icon: '🎵', title: 'کتابخانه، پلی‌لیست و پلیر کامل',
-      text: 'آهنگ‌ها را با لینک یا فایل آپلود اضافه کن، پلی‌لیست بساز و با پلیر کامل (صف پخش، تصادفی، تکرار، سرعت و صدا) گوش بده.'
+      text: 'آهنگ‌ها را با لینک یا فایل آپلود اضافه کن، پلی‌لیست بساز و با پلیر کامل (صف پخش، تصادفی، تکرار، سرعت، صدا و دکمهٔ BOOST برای تقویت صدا) گوش بده.'
     },
     {
       icon: '💬', title: 'چت زنده و مدیریت گروه',
       text: 'پیام، ری‌اکشن، پاسخ، ویرایش و سنجاق؛ مالک و مدیران گروه هم می‌توانند اعضا را مدیریت و نقش‌ها را عوض کنند.'
+    },
+    {
+      icon: '🎥', title: 'بخش جدید «دیدار» — جلسهٔ صوتی/تصویری',
+      text: 'از آیکن دوربین در نوار کناری، جلسهٔ زنده بساز یا با کد وارد شو: تماس صوتی و تصویری، اشتراک صفحه، بالا بردن دست و گفتگوی متنی. در کارت خودت میکروفون، Denoise، Voice Boost و بهبود کیفیت صدا را تنظیم می‌کنی؛ صدای هر عضو را جدا کم/زیاد یا بی‌صدا می‌کنی و میزبان می‌تواند میکروفون‌ها را قطع یا عضو را اخراج کند. کیفیت اتصال هر نفر با نقطهٔ سبز/زرد/قرمز نشان داده می‌شود.'
+    },
+    {
+      icon: '🎮', title: 'حالت گیمینگ',
+      text: 'دکمهٔ دسته‌بازی در پایین نوار کناری را بزن تا مصرف اینترنت و حافظهٔ سایت کم شود و افکت‌های سنگین خاموش شوند؛ همهٔ امکانات فعال می‌مانند و هر وقت خواستی خاموشش می‌کنی.'
     },
     {
       icon: '✨', title: 'همه‌چیز آماده است!',
@@ -292,14 +300,20 @@
     renderTourStep();
   }
 
-  function startTour() {
-    try { if (sessionStorage.getItem(TOUR_KEY)) return; } catch (e) { /* ignore */ }
+  let closeTimer = 0;
+
+  // راهنمای سایت همیشه در صفحهٔ ورود نشان داده می‌شود و از دکمهٔ «راهنمای سایت» هم دوباره باز می‌شود
+  function startTour(force) {
     buildTour();
+    if (tourOpen && !force) return;
+    clearTimeout(closeTimer);
     tourStep = 0;
     tourOpen = true;
-    tourEl.classList.remove('hidden', 'closing');
+    tourEl.classList.remove('hidden', 'closing', 'show');
     renderTourStep();
-    requestAnimationFrame(function () { if (tourEl) tourEl.classList.add('show'); });
+    requestAnimationFrame(function () {
+      requestAnimationFrame(function () { if (tourEl && tourOpen) tourEl.classList.add('show'); });
+    });
   }
 
   function closeTour() {
@@ -308,7 +322,8 @@
     try { sessionStorage.setItem(TOUR_KEY, '1'); } catch (e) { /* ignore */ }
     tourEl.classList.remove('show');
     tourEl.classList.add('closing');
-    setTimeout(function () {
+    clearTimeout(closeTimer);
+    closeTimer = setTimeout(function () {
       if (!tourEl) return;
       tourEl.classList.add('hidden');
       tourEl.classList.remove('closing');
@@ -316,6 +331,10 @@
   }
 
   function isTourOpen() { return tourOpen; }
+
+  if (MR.actions) {
+    MR.actions['open-tour'] = function () { startTour(true); };
+  }
 
   MR.intro = {
     start: start,

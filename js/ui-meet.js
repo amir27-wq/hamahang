@@ -80,9 +80,11 @@
   function currentView() { return MR.app && MR.app.state ? MR.app.state.view : null; }
   function isGaming() { return !!(MR.gaming && MR.gaming.on); }
   function denoiseActive() { return ST.denoiseLevel > 0; }
-  function gateThreshold() { return 0.006 + (ST.denoiseLevel / 100) * 0.034; }
+  function gateThreshold() { return 0.003 + (ST.denoiseLevel / 100) * 0.016; }
   function hpFreq() { return 40 + (ST.denoiseLevel / 100) * 130; }
   function lpFreq() { return 9000 - (ST.denoiseLevel / 100) * 3000; }
+  let gateOpenUntil = 0;
+  let agcValue = 1;
 
   // =========================================================================
   // audio helpers (unlock + persistent sink + speaker output)
@@ -570,13 +572,31 @@
     let localRms = 0;
     if (ST.micPipeline && ST.micPipeline.an) localRms = rmsOf(ST.micPipeline.an);
     if (ST.micOn && localRms > 0.03) ST.speakingAt = now;
-    if (ST.micPipeline && ST.micPipeline.gate) {
-      const target = denoiseActive() ? (localRms < gateThreshold() ? 0.05 : 1) : 1;
+    const p = ST.micPipeline;
+    if (p) {
+      const ctx = ST.audioCtx;
+      // گیت نویز با نگه‌دارندهٔ کوتاه تا انتهای کلمات بریده نشود
+      if (localRms > gateThreshold()) gateOpenUntil = now + 380;
+      const gateTarget = (denoiseActive() && now > gateOpenUntil) ? 0.16 : 1;
       try {
-        const g = ST.micPipeline.gate.gain;
-        if (ST.audioCtx && typeof g.setTargetAtTime === 'function') g.setTargetAtTime(target, ST.audioCtx.currentTime, 0.05);
-        else g.value = target;
+        const g = p.gate.gain;
+        if (ctx && typeof g.setTargetAtTime === 'function') g.setTargetAtTime(gateTarget, ctx.currentTime, gateTarget < 1 ? 0.09 : 0.03);
+        else g.value = gateTarget;
       } catch (e) { /* ignore */ }
+      // تقویت خودکار (AGC): میکروفون‌های کم‌صدا (مثل بعضی میکروفون‌های کامپیوتر) را بالا می‌آورد
+      if (ST.micOn && p.agc) {
+        try {
+          if (localRms > 0.006) {
+            const desired = Math.max(0.55, Math.min(5, 0.13 / localRms));
+            agcValue += (desired - agcValue) * 0.09;
+          } else {
+            agcValue += (1 - agcValue) * 0.01;
+          }
+          const g2 = p.agc.gain;
+          if (ctx && typeof g2.setTargetAtTime === 'function') g2.setTargetAtTime(agcValue, ctx.currentTime, 0.12);
+          else g2.value = agcValue;
+        } catch (e) { /* ignore */ }
+      }
     }
     Object.keys(ST.peers).forEach(function (uid) {
       const peer = ST.peers[uid];
@@ -1052,7 +1072,7 @@
     }
     if (ST.micPipeline) {
       const p = ST.micPipeline;
-      try { p.src.disconnect(); p.hp.disconnect(); p.lp.disconnect(); p.gate.disconnect(); p.comp.disconnect(); p.presence.disconnect(); p.shelf.disconnect(); p.gain.disconnect(); } catch (e) { /* ignore */ }
+      try { p.src.disconnect(); p.hp.disconnect(); p.lp.disconnect(); p.gate.disconnect(); p.agc.disconnect(); p.comp.disconnect(); p.presence.disconnect(); p.shelf.disconnect(); p.gain.disconnect(); } catch (e) { /* ignore */ }
       try { if (p.destTrack) p.destTrack.stop(); } catch (e) { /* ignore */ }
       ST.micPipeline = null;
     }
@@ -1061,7 +1081,7 @@
   async function buildMicPipeline() {
     if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) throw new Error('دسترسی به میکروفون ممکن نیست.');
     destroyMicPipeline();
-    const audio = { echoCancellation: true, noiseSuppression: denoiseActive(), autoGainControl: false, channelCount: 1 };
+    const audio = { echoCancellation: true, noiseSuppression: denoiseActive(), autoGainControl: true, channelCount: 1 };
     if (ST.micDeviceId) audio.deviceId = { ideal: ST.micDeviceId };
     const raw = await navigator.mediaDevices.getUserMedia({ audio: audio, video: false });
     ST.rawMic = raw;
@@ -1071,22 +1091,25 @@
     const hp = ctx.createBiquadFilter(); hp.type = 'highpass'; hp.frequency.value = denoiseActive() ? hpFreq() : 20; hp.Q.value = 0.7;
     const lp = ctx.createBiquadFilter(); lp.type = 'lowpass'; lp.frequency.value = denoiseActive() ? lpFreq() : 20000; lp.Q.value = 0.7;
     const gate = ctx.createGain(); gate.gain.value = 1;
+    const agc = ctx.createGain(); agc.gain.value = 1;
     const an = ctx.createAnalyser(); an.fftSize = 256; an.smoothingTimeConstant = 0.6;
     const comp = ctx.createDynamicsCompressor();
-    comp.threshold.value = ST.micBoost ? -32 : -22;
-    comp.knee.value = 24;
-    comp.ratio.value = ST.micBoost ? 8 : 3;
+    comp.threshold.value = ST.micBoost ? -30 : -20;
+    comp.knee.value = 20;
+    comp.ratio.value = ST.micBoost ? 7 : 3.2;
     comp.attack.value = 0.003;
-    comp.release.value = 0.18;
+    comp.release.value = 0.22;
     const presence = ctx.createBiquadFilter(); presence.type = 'peaking'; presence.frequency.value = 2800; presence.Q.value = 1.1; presence.gain.value = ST.enhance ? 4.5 : 0;
     const shelf = ctx.createBiquadFilter(); shelf.type = 'highshelf'; shelf.frequency.value = 6200; shelf.gain.value = ST.enhance ? 2.5 : 0;
     const gain = ctx.createGain();
     gain.gain.value = ST.micGain * (ST.micBoost ? 1.8 : 1);
     const dest = ctx.createMediaStreamDestination();
     src.connect(an);
-    src.connect(hp); hp.connect(lp); lp.connect(gate); gate.connect(comp); comp.connect(presence); presence.connect(shelf); shelf.connect(gain); gain.connect(dest);
+    src.connect(hp); hp.connect(lp); lp.connect(gate); gate.connect(agc); agc.connect(comp); comp.connect(presence); presence.connect(shelf); shelf.connect(gain); gain.connect(dest);
     const rawTrack = raw.getAudioTracks()[0] || null;
-    ST.micPipeline = { src: src, hp: hp, lp: lp, gate: gate, an: an, comp: comp, presence: presence, shelf: shelf, gain: gain, dest: dest, rawTrack: rawTrack, destTrack: dest.stream.getAudioTracks()[0], track: null };
+    gateOpenUntil = 0;
+    agcValue = 1;
+    ST.micPipeline = { src: src, hp: hp, lp: lp, gate: gate, agc: agc, an: an, comp: comp, presence: presence, shelf: shelf, gain: gain, dest: dest, rawTrack: rawTrack, destTrack: dest.stream.getAudioTracks()[0], track: null };
     ST.micPipeline.track = pickMicTrack();
     return ST.micPipeline;
   }

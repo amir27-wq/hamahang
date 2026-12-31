@@ -44,7 +44,7 @@
       html += '<button type="button" class="rail-btn rail-group ' + (active ? 'active' : '') + '" style="--grp-bg:' + U.safeColor(g.color) + '" data-action="select-group" data-group-id="' + g.id + '" data-tip="' + U.esc(g.name) + '" aria-label="' + U.esc(g.name) + '">' +
         '<span>' + U.esc(g.icon || '🎵') + '</span>' + badge + '</button>';
     });
-    html += '<button type="button" class="rail-btn rail-add" data-action="open-create-group" data-tip="ساخت گروه جدید" aria-label="ساخت گروه جدید">' + icon('plus', 22) + '</button>';
+    html += '<button type="button" class="rail-btn rail-add" data-action="open-create-group" data-tip="ساخت گروه جدید موسیقی" aria-label="ساخت گروه جدید موسیقی">' + icon('plus', 22) + '</button>';
     el.innerHTML = html;
   }
 
@@ -95,8 +95,9 @@
       html += '<div class="side-section"><div class="side-label">میان‌برها</div>' +
         '<button type="button" class="channel ' + (st.view === 'home' ? 'selected' : '') + '" data-action="go-home">' + icon('compass', 18, 'ch-ico') + '<span class="ch-name">کاوش گروه‌ها</span></button>' +
         '<button type="button" class="channel ' + (st.view === 'didar' ? 'selected' : '') + '" data-action="go-didar">' + icon('video', 18, 'ch-ico') + '<span class="ch-name">دیدار — تماس تصویری</span></button>' +
-        '<button type="button" class="channel" data-action="open-create-group">' + icon('plus', 18, 'ch-ico') + '<span class="ch-name">ساخت گروه جدید</span></button>' +
+        '<button type="button" class="channel" data-action="open-create-group">' + icon('plus', 18, 'ch-ico') + '<span class="ch-name">ساخت گروه جدید موسیقی</span></button>' +
         '<button type="button" class="channel" data-action="open-join-code">' + icon('invite', 18, 'ch-ico') + '<span class="ch-name">ورود با کد دعوت</span></button>' +
+        '<button type="button" class="channel" data-action="open-tour">' + icon('info', 18, 'ch-ico') + '<span class="ch-name">راهنمای سایت</span></button>' +
         '</div>';
       html += '<div class="side-section"><div class="side-label"><span>گروه‌های من</span><span>' + mine.length + '</span></div>';
       if (mine.length) {
@@ -292,7 +293,7 @@
       '<h1>گروهت رو بساز، استیج زنده راه بنداز،<br>همه با هم گوش بدید.</h1>' +
       '<p>هر گروه یک کتابخانه آهنگ مشترک با پلیر کامل، چت زنده و یک استیج پخش هم‌زمان داره. گروه می‌تونه عمومی باشه یا خصوصی و فقط با کد دعوت باز بشه.</p>' +
       '<div class="hero-actions">' +
-        '<button type="button" class="btn btn-primary btn-lg" data-action="open-create-group">' + icon('plus', 19) + ' ساخت گروه جدید</button>' +
+        '<button type="button" class="btn btn-primary btn-lg" data-action="open-create-group">' + icon('plus', 19) + ' ساخت گروه جدید موسیقی</button>' +
         '<button type="button" class="btn btn-ghost btn-lg" data-action="open-join-code">' + icon('invite', 18) + ' ورود با کد دعوت</button>' +
       '</div></section>';
 
@@ -413,10 +414,14 @@
     } else if (isListener) {
       if (needs) { playIcon = icon('play', 19); playAction = 'player-retry'; playExtra = ' needs'; }
       else { playIcon = icon(st.playing ? 'pause' : 'play', 19); playDisabled = true; }
+    } else if (st.syncing) {
+      playIcon = icon('disc', 20, 'spin'); playDisabled = false;
     } else {
       if (st.loading) { playIcon = icon('disc', 20, 'spin'); playDisabled = true; }
       else playIcon = icon(st.playing ? 'pause' : 'play', 19);
     }
+    let playTitle = needs ? 'برای شنیدن بزن' : (mode === 'stage' ? 'اجرای زنده‌ای در جریان نیست' : (isListener ? 'کنترل پخش دست میزبان است' : 'پخش / توقف'));
+    if (st.syncing && !isListener) playTitle = 'شروع همگام؛ برای شروع فوری همین حالا بزن';
 
     let html = '';
     html += '<div class="pd-info">' + cover +
@@ -426,7 +431,7 @@
     html += '<div class="pd-center"><div class="pd-buttons">';
     html += '<button type="button" class="pd-btn optional ' + (st.shuffle ? 'active' : '') + '" data-action="player-shuffle" title="پخش تصادفی" ' + (st.canShuffleRepeat ? '' : 'disabled') + '>' + icon('shuffle', 17) + '</button>';
     html += '<button type="button" class="pd-btn" data-action="player-prev" title="آهنگ قبلی" ' + (canNP ? '' : 'disabled') + '>' + icon('prev', 18) + '</button>';
-    html += '<button type="button" class="pd-btn pd-play' + playExtra + '" data-action="' + playAction + '" title="' + (needs ? 'برای شنیدن بزن' : (mode === 'stage' ? 'اجرای زنده‌ای در جریان نیست' : (isListener ? 'کنترل پخش دست میزبان است' : 'پخش / توقف'))) + '" ' + (playDisabled ? 'disabled' : '') + '>' + playIcon + '</button>';
+    html += '<button type="button" class="pd-btn pd-play' + playExtra + '" data-action="' + playAction + '" title="' + playTitle + '" ' + (playDisabled ? 'disabled' : '') + '>' + playIcon + '</button>';
     html += '<button type="button" class="pd-btn" data-action="player-next" title="آهنگ بعدی" ' + (canNP ? '' : 'disabled') + '>' + icon('next', 18) + '</button>';
     html += '<button type="button" class="pd-btn optional ' + (st.repeat !== 'off' ? 'active' : '') + '" data-action="player-repeat" title="' + repeatTitle(st.repeat) + '" ' + (st.canShuffleRepeat ? '' : 'disabled') + '>' + icon('repeat', 17) + (st.repeat === 'one' ? '<span class="rep-one">1</span>' : '') + '</button>';
     html += '<button type="button" class="pd-btn pd-rate optional" data-action="player-rate" title="سرعت پخش" ' + (st.canShuffleRepeat ? '' : 'disabled') + '>' + U.esc(String(st.rate)) + '×</button>';
@@ -616,7 +621,7 @@
     const footer = '<button type="button" class="btn btn-ghost" data-modal-close>انصراف</button>' +
       '<button type="submit" form="createGroupForm" class="btn btn-primary" id="cgSubmit">' + icon('plus', 17) + ' ساخت گروه</button>';
     U.openModal({
-      title: 'ساخت گروه جدید', subtitle: 'یک فضای تازه برای موسیقی و دورهمی بساز.', size: 'lg', body: body, footer: footer,
+      title: 'ساخت گروه جدید موسیقی', subtitle: 'یک فضای تازه برای موسیقی و دورهمی بساز.', size: 'lg', body: body, footer: footer,
       onMount: function (el, close) {
         bindEmoji(el); bindSwatches(el); bindChoices(el);
         const form = el.querySelector('#createGroupForm');
@@ -1117,9 +1122,15 @@
       '</form>';
     U.openModal({
       title: 'پروفایل من', subtitle: 'اطلاعات حساب، آواتار و رمز عبور خودت رو مدیریت کن.', size: 'lg', body: body,
-      footer: '<button type="button" class="btn btn-ghost" data-modal-close>بستن</button>',
+      footer: '<button type="button" class="btn btn-soft" id="pfTour">' + icon('info', 15) + ' راهنمای سایت</button>' +
+        '<button type="button" class="btn btn-ghost" data-modal-close>بستن</button>',
       onMount: function (el, close) {
         bindEmoji(el); bindSwatches(el);
+        const pft = el.querySelector('#pfTour');
+        if (pft) pft.addEventListener('click', function () {
+          close();
+          if (MR.intro && MR.intro.startTour) MR.intro.startTour(true);
+        });
         const pf = el.querySelector('#profileForm');
         pf.addEventListener('submit', async function (e) {
           e.preventDefault();

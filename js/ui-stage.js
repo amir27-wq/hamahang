@@ -121,6 +121,7 @@
               ((live.controllerId && live.controllerId !== live.hostId)
                 ? ' • کنترل پخش: ' + U.esc((db.getUser(live.controllerId) || {}).displayName || 'عضو دیگر')
                 : '') +
+              (pst.syncing ? ' • شروع همگام در ' + Math.max(0, pst.syncRemaining || 0).toFixed(1) + ' ثانیه…' : '') +
               ' • آهنگ ' + (pst.index + 1) + ' از ' + pst.queue.length +
             '</div>' +
           '</div>' +
@@ -189,7 +190,7 @@
       l: pst.live ? pst.live.id : null,
       t: pst.live ? pst.live.track.id : null,
       p: pst.playing, n: pst.needsGesture, r: pst.role, m: pst.mode, ld: pst.loading,
-      i: pst.index, q: pst.queue.length,
+      sy: pst.syncing, i: pst.index, q: pst.queue.length,
       u: listeners.map(function (u) { return u.id; }).sort()
     });
   }

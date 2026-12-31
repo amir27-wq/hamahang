@@ -39,7 +39,36 @@
   const knownLiveIds = {};
   let liveRecvStamp = 0;
   let liveRecvAt = 0;
+  let syncTimer = null;
   let boostCtx = null, boostGainNode = null, boostSourceNode = null;
+
+  function cancelSync() {
+    if (syncTimer) { clearTimeout(syncTimer); syncTimer = null; }
+    state.syncUntil = 0;
+  }
+
+  // شروع همگام: تا ۱.۲ ثانیه پخش میزبان را عقب می‌اندازد تا بقیه آهنگ را لود کنند،
+  // و اگر میزبان زودتر بخواهد (زدن دکمهٔ پخش یا بعدی) فوراً شروع می‌شود.
+  function scheduleLiveStart(waitFor) {
+    if (!state.connection || state.role !== 'host' || !state.live || !state.current) return;
+    cancelSync();
+    const delay = 1200;
+    state.syncUntil = Date.now() + delay;
+    publishLive();
+    emitChange();
+    syncTimer = setTimeout(function () {
+      syncTimer = null;
+      state.syncUntil = 0;
+      Promise.resolve(waitFor).then(function (ok) {
+        if (ok === false) { emitChange(); return; }
+        if (!state.connection || state.role !== 'host' || !state.live || !state.current) { emitChange(); return; }
+        attemptPlay().then(function () {
+          publishLive();
+          emitChange();
+        });
+      });
+    }, delay);
+  }
 
   function savePrefs() {
     try {
@@ -105,7 +134,9 @@
       favorite: !!(cur && favs.includes(cur.track.id)),
       canSeek: mode === 'solo' || (mode === 'live' && state.role === 'host'),
       canNextPrev: mode === 'solo' || (mode === 'live' && state.role === 'host'),
-      canShuffleRepeat: mode === 'solo'
+      canShuffleRepeat: mode === 'solo',
+      syncing: state.syncUntil > Date.now(),
+      syncRemaining: state.syncUntil > Date.now() ? Math.max(0, (state.syncUntil - Date.now()) / 1000) : 0
     };
   }
 
@@ -398,6 +429,7 @@
 
   // ---------------- live stage ----------------
   function teardownStage(endSession) {
+    cancelSync();
     if (endSession && state.connection && state.role === 'host' && state.live) {
       try { db.endLive(state.connection.channelId); } catch (e) { /* ignore */ }
       events.emit('live:changed', { stageId: state.connection.channelId, ended: true });
@@ -443,6 +475,7 @@
   function handleLiveEnded(stageId, opts) {
     opts = opts || {};
     if (!state.connection || state.connection.channelId !== stageId) return;
+    cancelSync();
     const wasListening = !!(state.live && state.role === 'listener');
     stopAudio(true);
     state.live = null;
@@ -511,15 +544,16 @@
     emitChange();
     // بلافاصله «در حال آماده‌سازی» را اعلام کن تا شنوندگان همان لحظه آهنگ را پیش‌بارگذاری کنند
     publishLive();
-    const ok = await loadTrack(items[0].track, { fast: true });
+    const loadP = loadTrack(items[0].track, { fast: true });
+    scheduleLiveStart(loadP);
+    const ok = await loadP;
     if (state.role !== 'host' || !state.live || !state.connection || state.connection.channelId !== stageId) return;
     if (!ok) {
+      cancelSync();
       state.live = null; state.role = null; state.current = null; state.queue = []; state.index = -1;
       emitChange();
       return;
     }
-    await attemptPlay();
-    publishLive();
     knownLiveIds[stageId] = state.live.id;
     events.emit('live:changed', { stageId: stageId });
   }
@@ -541,11 +575,11 @@
     emitChange();
     // اعلام فوری آهنگ بعدی پیش از لود شدن؛ شنوندگان هم‌زمان با میزبان آن را لود می‌کنند
     publishLive();
-    const ok = await loadTrack(item.track, { fast: true });
+    const loadP = loadTrack(item.track, { fast: true });
+    scheduleLiveStart(loadP);
+    const ok = await loadP;
     if (!ok || state.role !== 'host' || !state.live || !state.connection || state.connection.channelId !== stageId) return;
-    const started = await attemptPlay();
-    publishLive();
-    return started;
+    return true;
   }
 
   function liveNext() {
@@ -758,6 +792,12 @@
   function toggle() {
     if (state.connection) {
       if (state.role === 'host' && state.live) {
+        if (state.syncUntil > Date.now()) {
+          // شروع فوری پیش از پایان مهلت ۱.۲ ثانیه‌ای
+          cancelSync();
+          attemptPlay().then(function () { publishLive(); emitChange(); });
+          return;
+        }
         if (audio.paused) {
           attemptPlay().then(function () { publishLive(); });
         } else {
@@ -926,6 +966,7 @@
   }
 
   function shutdown() {
+    cancelSync();
     if (state.connection && state.role === 'host' && state.live) {
       const sid = state.connection.channelId;
       try { db.endLive(sid); } catch (e) { /* ignore */ }

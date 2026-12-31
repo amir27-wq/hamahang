@@ -1961,3 +1961,77 @@ body.gaming-mode .splash-cube, body.gaming-mode .splash-ring, body.gaming-mode .
 .meet-chip-btn.on { background: linear-gradient(135deg, rgba(10, 132, 255, .55), rgba(94, 92, 230, .5)); color: #fff; border-color: rgba(150, 200, 255, .55); box-shadow: 0 4px 14px rgba(10, 132, 255, .25); }
 .meet-chip-btn:active { transform: scale(.95); }
 body.gaming-mode .meet-self-audio { background: rgba(255, 255, 255, .04); }
+
+
+
+/* ==========================================================================
+   v8 — responsive player dock (all sizes, no overlap) + sync hint
+   ========================================================================== */
+.player-dock { display: flex; flex-wrap: nowrap; align-items: center; gap: 12px; }
+.pd-info { flex: 0 1 250px; min-width: 0; }
+.pd-text { min-width: 0; overflow: hidden; }
+.pd-center { flex: 1 1 auto; min-width: max-content; }
+.pd-extra { flex: 0 0 auto; flex-wrap: nowrap; }
+.pd-queue-btn { flex-shrink: 0; }
+
+@media (max-width: 1260px) {
+  .player-dock { gap: 8px; padding: 8px 10px; }
+  .pd-info { flex-basis: 160px; }
+  .pd-volume { width: 56px; }
+}
+
+/* ۱۰۲۱ تا ۱۱۸۰: چیدمان جمع‌وجورتر تا پلیر جای کافی داشته باشد */
+@media (max-width: 1180px) and (min-width: 1021px) {
+  .app, .app.members-hidden { grid-template-columns: 64px 222px minmax(0, 1fr) 210px; }
+}
+
+@media (max-width: 1100px) {
+  .player-dock { gap: 8px; padding: 8px 10px; }
+  .pd-info { flex-basis: 140px; }
+  .pd-volume { display: none; }
+}
+
+/* تبلت (۸۶۱ تا ۱۰۲۰): پنل اعضا کشویی است، پس ستون چهارم نباید فضای وسط را تنگ کند */
+@media (max-width: 1020px) and (min-width: 861px) {
+  .app, .app.members-hidden { grid-template-columns: 64px 220px minmax(0, 1fr); }
+}
+
+@media (max-width: 860px) {
+  .player-dock {
+    display: grid; grid-template-columns: minmax(0, 1fr) auto; grid-template-areas: "info extra" "center center";
+    gap: 3px 8px; padding: 7px 9px calc(8px + env(safe-area-inset-bottom)); border-radius: 20px 20px 0 0; min-height: 0;
+  }
+  .pd-info { grid-area: info; flex: none; max-width: 100%; min-width: 0; gap: 7px; }
+  .pd-extra { grid-area: extra; align-self: center; gap: 1px; }
+  .pd-center { grid-area: center; flex-direction: column; align-items: stretch; gap: 1px; min-width: 0; }
+  .pd-buttons { justify-content: center; gap: 4px; }
+  .pd-progress-row { position: static; pointer-events: auto; padding: 0 3px; gap: 6px; width: 100%; }
+  .pd-progress-row .pd-time { display: block; min-width: 30px; font-size: 10px; }
+  .pd-seek { height: 4px !important; border-radius: 999px; pointer-events: auto; background: linear-gradient(to right, var(--blurple) var(--fill, 0%), rgba(255, 255, 255, .16) var(--fill, 0%)); }
+  .pd-seek::-webkit-slider-thumb { width: 11px; height: 11px; }
+  .pd-btn { width: 36px; height: 36px; }
+  .pd-btn.pd-play { width: 44px; height: 44px; }
+  .pd-btn.pd-prev, .pd-btn.pd-next { display: grid; }
+  .pd-btn.optional { display: none; }
+  .pd-extra .pd-btn, .pd-extra .icon-btn { width: 32px; height: 32px; }
+  .pd-cover, .track-art.pd-cover { width: 42px; height: 42px; font-size: 20px; border-radius: 10px; }
+  .pd-title { font-size: 12.5px; }
+  .pd-artist { font-size: 10.5px; }
+  .queue-pop { bottom: calc(100% + 8px); left: 6px; right: 6px; width: auto; }
+}
+
+@media (max-width: 420px) {
+  .pd-btn { width: 32px; height: 32px; }
+  .pd-btn.pd-play { width: 40px; height: 40px; }
+  .pd-buttons { gap: 2px; }
+  .pd-extra .pd-btn, .pd-extra .icon-btn { width: 30px; height: 30px; }
+  .pd-info .pd-title { font-size: 12px; }
+  .pd-time { min-width: 26px; font-size: 9.5px; }
+}
+
+@media (max-width: 340px) {
+  .pd-btn { width: 29px; height: 29px; }
+  .pd-btn.pd-play { width: 36px; height: 36px; }
+  .pd-cover, .track-art.pd-cover { width: 36px; height: 36px; font-size: 17px; }
+  .pd-extra .pd-btn, .pd-extra .icon-btn { width: 27px; height: 27px; }
+}
