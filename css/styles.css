@@ -1266,7 +1266,7 @@ body::before {
 .pd-btn:hover:not(:disabled) { background: rgba(255, 255, 255, .14); color: #fff; transform: translateY(-2px) scale(1.08); }
 .pd-btn:active:not(:disabled) { transform: scale(.92); transition-duration: .08s; }
 .pd-btn.pd-play { background: linear-gradient(135deg, #ffffff, #dfe6ff); color: #0b1020; box-shadow: 0 8px 22px rgba(0, 0, 0, .35), inset 0 1px 0 #fff; }
-.pd-btn.pd-play:hover:not(:disabled) { background: linear-gradient(135deg, #ffffff, #dfe6ff); filter: brightness(1.2); transform: translateY(-2px) scale(1.06); box-shadow: 0 10px 24px rgba(0, 0, 0, .38), 0 0 0 1px rgba(255, 255, 255, .28); }
+.pd-btn.pd-play:hover:not(:disabled) { background: linear-gradient(135deg, #ffffff, #dfe6ff); color: #0b1020; filter: brightness(1.2); transform: translateY(-2px) scale(1.06); box-shadow: 0 10px 24px rgba(0, 0, 0, .38); }
 .pd-btn.pd-play.needs { background: linear-gradient(135deg, #0a84ff, #5e5ce6); color: #fff; box-shadow: 0 0 0 5px rgba(10, 132, 255, .24), 0 10px 26px rgba(10, 132, 255, .4); }
 .pd-btn.pd-play:disabled { background: rgba(255, 255, 255, .16); color: rgba(255, 255, 255, .6); }
 .composer-btn:hover { background: rgba(255, 255, 255, .14); color: #fff; transform: translateY(-1px); }

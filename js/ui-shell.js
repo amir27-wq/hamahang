@@ -71,6 +71,7 @@
           '<span class="u-meta"><span class="u-name">' + U.esc(u.displayName) + '</span><span class="u-tag">@' + U.esc(u.username) + '</span></span>' +
         '</button>' +
         '<button type="button" class="icon-btn ' + (muted ? 'active' : '') + '" data-action="toggle-mute" data-side-mute title="' + (muted ? 'باصدا کن' : 'بی‌صدا کن') + '">' + icon(muted ? 'volumeX' : 'headphones', 19) + '</button>' +
+        '<button type="button" class="icon-btn ' + ((MR.notify && MR.notify.on()) ? 'active' : '') + '" data-notify-btn data-action="toggle-notify" title="' + ((MR.notify && MR.notify.on()) ? 'اعلان‌ها روشن است — برای خاموش کردن بزن' : 'روشن کردن اعلان پیام‌ها و منشن‌ها') + '">' + icon('bell', 19) + '</button>' +
         '<button type="button" class="icon-btn ' + (MR.gaming && MR.gaming.on ? 'gaming-on' : '') + '" data-action="toggle-gaming" title="' + (MR.gaming && MR.gaming.on ? 'خاموش کردن حالت گیمینگ' : 'حالت گیمینگ — کم‌مصرف برای بازی آنلاین') + '">' + icon('gamepad', 19) + '</button>' +
         '<button type="button" class="icon-btn" data-action="open-profile" title="تنظیمات حساب">' + icon('settings', 19) + '</button>' +
         '<button type="button" class="icon-btn danger" data-action="logout" title="خروج از حساب">' + icon('logout', 19) + '</button>' +
@@ -809,6 +810,7 @@
         '<div style="font-size:12px;color:var(--faint)">' + (g.visibility === 'private' ? 'گروه خصوصی' : 'گروه عمومی') + ' • ' + db.memberCount(g) + ' عضو • ' + db.getTracks(g.id).length + ' آهنگ</div></div></div>' +
       '<div class="menu-list">' +
         '<button type="button" class="menu-item" data-menu="invite">' + icon('invite', 19) + '<span>دعوت دوستان<span class="mi-sub">کد و لینک دعوت گروه</span></span></button>' +
+        '<button type="button" class="menu-item" data-menu="mute">' + icon((MR.notify && MR.notify.isGroupMuted(g.id)) ? 'bellOff' : 'bell', 19) + '<span>' + ((MR.notify && MR.notify.isGroupMuted(g.id)) ? 'روشن کردن اعلان‌های گروه' : 'بی‌صدا کردن اعلان‌های گروه') + '<span class="mi-sub">' + ((MR.notify && MR.notify.isGroupMuted(g.id)) ? 'اعلان‌های این گروه بی‌صدا است' : 'پیام‌ها و منشن‌های این گروه اعلان ندهند') + '</span></span></button>' +
         (isAdmin ? '<button type="button" class="menu-item" data-menu="members">' + icon('users', 19) + '<span>مدیریت اعضا<span class="mi-sub">نقش‌ها، اخراج عضو و انتقال مالکیت</span></span></button>' : '') +
         (isAdmin ? '<button type="button" class="menu-item" data-menu="channels">' + icon('sliders', 19) + '<span>مدیریت کانال‌ها<span class="mi-sub">ساخت، تغییر نام یا حذف کانال‌ها</span></span></button>' : '') +
         (isAdmin ? '<button type="button" class="menu-item" data-menu="settings">' + icon('settings', 19) + '<span>تنظیمات گروه<span class="mi-sub">نام، آیکون، توضیح و حریم خصوصی</span></span></button>' : '') +
@@ -827,6 +829,7 @@
             if (k === 'copy-link') { U.copy(U.inviteUrl(g.inviteCode), 'لینک دعوت کپی شد'); return; }
             close();
             if (k === 'invite') openInviteModal(g.id);
+            else if (k === 'mute') { if (MR.notify) MR.notify.toggleGroupMute(g.id); }
             else if (k === 'members') openManageMembersModal(g.id);
             else if (k === 'channels') openManageChannelsModal(g.id);
             else if (k === 'settings') openGroupSettingsModal(g.id);

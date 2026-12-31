@@ -597,18 +597,20 @@
           else g2.value = agcValue;
         } catch (e) { /* ignore */ }
       }
-      // اگر میکروفون صدا دارد ولی خروجی پردازش‌شده ساکت است (بعضی مرورگرها/دستگاه‌ها)
-      // مستقیم از ترک خام میکروفون بفرست تا صدا قطع نشود
-      if (ST.micOn && !p.forceRaw && p.outAn) {
-        const outRms = rmsOf(p.outAn);
-        if (localRms > 0.05 && outRms < 0.0015) {
-          p.silentTicks = (p.silentTicks || 0) + 1;
-          if (p.silentTicks >= 4) {
-            p.forceRaw = true;
-            ensurePipelineTrack();
-          }
-        } else if (outRms > 0.004 || localRms < 0.02) {
-          p.silentTicks = 0;
+      // بررسی زنده بودن مسیر پردازش: ترک خروجی باید صدای واقعی داشته باشد تا فرستاده شود،
+      // وگرنه ترک خام میکروفون می‌رود تا صدا همیشه برسد
+      if (ST.micOn && p.destAn) {
+        const destRms = rmsOf(p.destAn);
+        if (!p.useProcessed) {
+          if (localRms > 0.05 && destRms > 0.012) {
+            p.goodTicks = (p.goodTicks || 0) + 1;
+            if (p.goodTicks >= 3) { p.useProcessed = true; p.badTicks = 0; ensurePipelineTrack(); }
+          } else p.goodTicks = 0;
+        } else {
+          if (localRms > 0.05 && destRms < 0.003) {
+            p.badTicks = (p.badTicks || 0) + 1;
+            if (p.badTicks >= 4) { p.useProcessed = false; p.goodTicks = 0; ensurePipelineTrack(); }
+          } else p.badTicks = 0;
         }
       }
     }
@@ -844,6 +846,7 @@
       videoEl: null, audioEl: null,
       analyserSource: null, analyser: null, gainSource: null, gain: null,
       remoteAudioTrack: null,
+      useWebAudio: false, playFail: 0, lastCheckAt: 0, lastElTime: -1,
       muted: pref.muted, volume: pref.volume, hasVideo: false, speakingAt: 0
     };
     ST.peers[uid] = peer;
@@ -955,12 +958,13 @@
     attachAnalyser(peer);
   }
 
-  // مسیر پخش: عادی از عنصر مدیا (بدون محدودیت)، برای تقویت بالای ۱۰۰٪ از گین WebAudio استفاده می‌شود
+  // مسیر پخش: عادی از عنصر مدیا (بدون محدودیت)، برای تقویت بالای ۱۰۰٪ یا وقتی عنصر پخش نمی‌کند از گین WebAudio استفاده می‌شود
   function routePeerAudio(peer) {
     if (!peer) return;
     const ctx = ST.audioCtx;
-    const wantGain = !peer.muted && peer.volume > 1;
-    if (wantGain && ctx && ctx.state === 'running' && peer.remoteAudioTrack) {
+    const canGain = !!(peer.remoteAudioTrack && ctx && ctx.state === 'running');
+    const wantGain = canGain && !peer.muted && (peer.volume > 1 || peer.useWebAudio);
+    if (wantGain) {
       try {
         if (!peer.gainSource || !peer.gain) {
           const src = ctx.createMediaStreamSource(new MediaStream([peer.remoteAudioTrack]));
@@ -985,6 +989,40 @@
         if (pr && pr.catch) pr.catch(function () { notifyNeedsTap(); });
       } catch (e) { /* ignore */ }
     }
+  }
+
+  // اگر عنصر پخش صدای عضو واقعاً جلو نمی‌رود، بعد از دو تلاش مسیر WebAudio جایگزین می‌شود
+  function checkPeerPlayback() {
+    const now = Date.now();
+    const ctx = ST.audioCtx;
+    Object.keys(ST.peers).forEach(function (uid) {
+      const peer = ST.peers[uid];
+      if (!peer || !peer.remoteAudioTrack || !peer.audioEl) return;
+      if (peer.muted || peer.volume === 0) { peer.playFail = 0; return; }
+      if (peer.useWebAudio) {
+        if (!ctx || ctx.state !== 'running') { peer.useWebAudio = false; routePeerAudio(peer); }
+        return;
+      }
+      if (peer.lastCheckAt && now - peer.lastCheckAt < 1800) return;
+      const el = peer.audioEl;
+      const t = Number(el.currentTime) || 0;
+      if (peer.lastCheckAt) {
+        const advanced = (t - (peer.lastElTime || 0)) > 0.05;
+        if (!advanced) {
+          peer.playFail = (peer.playFail || 0) + 1;
+          if (peer.playFail >= 2 && ctx && ctx.state === 'running' && ST.audioCtx) {
+            peer.useWebAudio = true;
+            routePeerAudio(peer);
+          } else {
+            try { const pr = el.play(); if (pr && pr.catch) pr.catch(function () { /* ignore */ }); } catch (e) { /* ignore */ }
+          }
+        } else {
+          peer.playFail = 0;
+        }
+      }
+      peer.lastElTime = t;
+      peer.lastCheckAt = now;
+    });
   }
 
   function attachAnalyser(peer) {
@@ -1083,9 +1121,10 @@
   function pickMicTrack() {
     const p = ST.micPipeline;
     if (!p) return null;
-    if (p.forceRaw) return p.rawTrack || p.destTrack;
     const ctx = ST.audioCtx;
-    if (ctx && ctx.state === 'running' && p.destTrack) return p.destTrack;
+    // پیش‌فرض: ترک خام میکروفون (مطمئن‌ترین راه برای رسیدن صدا به بقیه)؛
+    // فقط وقتی مسیر پردازش‌شده با حلقهٔ برگشتی تأیید شد از آن استفاده می‌شود
+    if (p.useProcessed && ctx && ctx.state === 'running' && p.destTrack) return p.destTrack;
     return p.rawTrack || p.destTrack;
   }
 
@@ -1107,6 +1146,7 @@
     if (ST.micPipeline) {
       const p = ST.micPipeline;
       try { p.src.disconnect(); p.hp.disconnect(); p.lp.disconnect(); p.gate.disconnect(); p.agc.disconnect(); p.comp.disconnect(); p.presence.disconnect(); p.shelf.disconnect(); p.gain.disconnect(); p.silent.disconnect(); } catch (e) { /* ignore */ }
+      try { if (p.destSrc) p.destSrc.disconnect(); } catch (e) { /* ignore */ }
       try { if (p.destTrack) p.destTrack.stop(); } catch (e) { /* ignore */ }
       ST.micPipeline = null;
     }
@@ -1138,18 +1178,24 @@
     const gain = ctx.createGain();
     gain.gain.value = ST.micGain * (ST.micBoost ? 1.8 : 1);
     const dest = ctx.createMediaStreamDestination();
-    // آنالایزر خروجی برای بررسی زنده بودن صدای پردازش‌شده + اتصال ساکت به خروجی تا موتور صدا همیشه گراف را پردازش کند
-    const outAn = ctx.createAnalyser(); outAn.fftSize = 256; outAn.smoothingTimeConstant = 0.6;
+    const destTrack = dest.stream.getAudioTracks()[0];
+    // اتصال ساکت به خروجی تا موتور صدا همیشه گراف را پردازش کند
     const silent = ctx.createGain(); silent.gain.value = 0;
     src.connect(an);
     src.connect(hp); hp.connect(lp); lp.connect(gate); gate.connect(agc); agc.connect(comp); comp.connect(presence); presence.connect(shelf); shelf.connect(gain);
     gain.connect(dest);
-    gain.connect(outAn);
     gain.connect(silent); silent.connect(ctx.destination);
+    // حلقهٔ برگشتی روی خودِ ترک خروجی: نشان می‌دهد مسیر پردازش واقعاً صدا تولید می‌کند یا نه
+    let destSrc = null, destAn = null;
+    try {
+      destSrc = ctx.createMediaStreamSource(dest.stream);
+      destAn = ctx.createAnalyser(); destAn.fftSize = 256; destAn.smoothingTimeConstant = 0.6;
+      destSrc.connect(destAn);
+    } catch (e) { destSrc = null; destAn = null; }
     const rawTrack = raw.getAudioTracks()[0] || null;
     gateOpenUntil = 0;
     agcValue = 1;
-    ST.micPipeline = { src: src, hp: hp, lp: lp, gate: gate, agc: agc, an: an, comp: comp, presence: presence, shelf: shelf, gain: gain, dest: dest, outAn: outAn, silent: silent, forceRaw: false, silentTicks: 0, rawTrack: rawTrack, destTrack: dest.stream.getAudioTracks()[0], track: null };
+    ST.micPipeline = { src: src, hp: hp, lp: lp, gate: gate, agc: agc, an: an, comp: comp, presence: presence, shelf: shelf, gain: gain, dest: dest, destSrc: destSrc, destAn: destAn, silent: silent, useProcessed: false, goodTicks: 0, badTicks: 0, rawTrack: rawTrack, destTrack: destTrack, track: null };
     ST.micPipeline.track = pickMicTrack();
     return ST.micPipeline;
   }
@@ -1304,6 +1350,7 @@
     }
     qTick++;
     if (qTick % 3 === 0) evaluateQuality();
+    if (qTick % 2 === 1) checkPeerPlayback();
     if (ST.room && ST.room.chat) {
       const cutoff = Date.now() - CHAT_TTL;
       const before = ST.room.chat.length;

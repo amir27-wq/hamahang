@@ -23,7 +23,9 @@
     if (!main) return;
     const g = curGroup(), ch = curChannel();
     if (!g || !ch) return;
+    const mutedSt = !!(MR.notify && MR.notify.isChannelMuted(ch.id));
     const actionsHTML =
+      '<button type="button" class="icon-btn ' + (mutedSt ? 'active' : '') + '" data-channel-mute-btn="' + ch.id + '" data-action="toggle-channel-mute" data-channel-id="' + ch.id + '" title="' + (mutedSt ? 'اعلان این استیج بی‌صدا است — روشن کردن' : 'بی‌صدا کردن اعلان این استیج') + '">' + icon(mutedSt ? 'bellOff' : 'bell', 19) + '</button>' +
       '<button type="button" class="icon-btn" data-action="open-pins" title="پیام‌های سنجاق‌شده">' + icon('pin', 19) + '</button>' +
       '<button type="button" class="icon-btn" data-action="toggle-members" title="اعضای گروه">' + icon('users', 19) + '</button>';
     main.innerHTML =

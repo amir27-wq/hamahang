@@ -242,7 +242,9 @@
   function renderConversation(main, dm) {
     const other = db.getUser(dm.otherId) || { id: dm.otherId, displayName: 'کاربر', username: '', color: '#5865F2' };
     const status = MR.presence.statusOf(other.id);
-    const actionsHTML = '<button type="button" class="icon-btn" data-action="open-user" data-user-id="' + U.esc(other.id) + '" title="پروفایل">' + icon('users', 19) + '</button>';
+    const mutedDm = !!(MR.notify && MR.notify.isDmMuted(dm.id));
+    const actionsHTML = '<button type="button" class="icon-btn ' + (mutedDm ? 'active' : '') + '" data-dm-mute-btn="' + U.esc(dm.id) + '" data-action="toggle-dm-mute" data-dm-id="' + U.esc(dm.id) + '" title="' + (mutedDm ? 'اعلان این گفتگو بی‌صدا است — روشن کردن' : 'بی‌صدا کردن اعلان این گفتگو') + '">' + icon(mutedDm ? 'bellOff' : 'bell', 19) + '</button>' +
+      '<button type="button" class="icon-btn" data-action="open-user" data-user-id="' + U.esc(other.id) + '" title="پروفایل">' + icon('users', 19) + '</button>';
     const intro = '<div class="channel-intro pm-intro">' +
       U.avatarHTML(other, 'lg', { status: status }) +
       '<div class="ci-text"><h3>' + U.esc(other.displayName) + '</h3>' +

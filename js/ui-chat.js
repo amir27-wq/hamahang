@@ -29,7 +29,9 @@
     const u = db.currentUser();
     const msgs = db.getMessages(ch.id);
     const online = db.getMembers(g).filter(function (m) { return MR.presence.isOnline(m.user.id); }).length;
+    const mutedCh = !!(MR.notify && MR.notify.isChannelMuted(ch.id));
     const actionsHTML =
+      '<button type="button" class="icon-btn ' + (mutedCh ? 'active' : '') + '" data-channel-mute-btn="' + ch.id + '" data-action="toggle-channel-mute" data-channel-id="' + ch.id + '" title="' + (mutedCh ? 'اعلان این کانال بی‌صدا است — روشن کردن' : 'بی‌صدا کردن اعلان این کانال') + '">' + icon(mutedCh ? 'bellOff' : 'bell', 19) + '</button>' +
       '<button type="button" class="icon-btn" data-action="open-pins" title="پیام‌های سنجاق‌شده">' + icon('pin', 19) + '</button>' +
       '<button type="button" class="icon-btn" data-action="toggle-members" title="اعضای گروه">' + icon('users', 19) + '</button>';
     const intro =

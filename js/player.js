@@ -47,12 +47,12 @@
     state.syncUntil = 0;
   }
 
-  // شروع همگام: تا ۲.۵ ثانیه پخش میزبان را عقب می‌اندازد تا بقیه آهنگ را لود کنند،
+  // شروع همگام: تا ۳ ثانیه پخش میزبان را عقب می‌اندازد تا بقیه آهنگ را لود کنند،
   // و اگر میزبان زودتر بخواهد (زدن دکمهٔ پخش یا بعدی) فوراً شروع می‌شود.
   function scheduleLiveStart(waitFor) {
     if (!state.connection || state.role !== 'host' || !state.live || !state.current) return;
     cancelSync();
-    const delay = 2500;
+    const delay = 3000;
     state.syncUntil = Date.now() + delay;
     publishLive();
     emitChange();
@@ -793,7 +793,7 @@
     if (state.connection) {
       if (state.role === 'host' && state.live) {
         if (state.syncUntil > Date.now()) {
-          // شروع فوری پیش از پایان مهلت ۲.۵ ثانیه‌ای
+          // شروع فوری پیش از پایان مهلت ۳ ثانیه‌ای
           cancelSync();
           attemptPlay().then(function () { publishLive(); emitChange(); });
           return;
