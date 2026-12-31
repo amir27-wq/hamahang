@@ -597,6 +597,20 @@
           else g2.value = agcValue;
         } catch (e) { /* ignore */ }
       }
+      // اگر میکروفون صدا دارد ولی خروجی پردازش‌شده ساکت است (بعضی مرورگرها/دستگاه‌ها)
+      // مستقیم از ترک خام میکروفون بفرست تا صدا قطع نشود
+      if (ST.micOn && !p.forceRaw && p.outAn) {
+        const outRms = rmsOf(p.outAn);
+        if (localRms > 0.05 && outRms < 0.0015) {
+          p.silentTicks = (p.silentTicks || 0) + 1;
+          if (p.silentTicks >= 4) {
+            p.forceRaw = true;
+            ensurePipelineTrack();
+          }
+        } else if (outRms > 0.004 || localRms < 0.02) {
+          p.silentTicks = 0;
+        }
+      }
     }
     Object.keys(ST.peers).forEach(function (uid) {
       const peer = ST.peers[uid];
@@ -885,12 +899,31 @@
     attachLocalTracks(peer);
   }
 
+  function audioSenderOf(peer) {
+    if (!peer) return null;
+    if (peer.audioSender) return peer.audioSender;
+    try {
+      const t = peer.pc.getTransceivers().find(function (tr) {
+        const kind = (tr.receiver && tr.receiver.track && tr.receiver.track.kind) || (tr.sender && tr.sender.track && tr.sender.track.kind) || '';
+        return kind === 'audio';
+      });
+      if (t) {
+        try { t.direction = 'sendrecv'; } catch (e) { /* ignore */ }
+        peer.audioSender = t.sender;
+      }
+    } catch (e) { /* ignore */ }
+    return peer.audioSender;
+  }
+
   function attachLocalTracks(peer) {
     if (!peer) return;
     try {
-      if (peer.audioSender) {
-        const track = (ST.micOn && ST.micPipeline) ? ST.micPipeline.track : null;
-        peer.audioSender.replaceTrack(track).catch(function () {});
+      const aSender = audioSenderOf(peer);
+      if (aSender) {
+        const atrack = ST.micPipeline ? ST.micPipeline.track : null;
+        // ترک همیشه به فرستنده وصل می‌ماند و خاموش/روشن کردن میکروفون فقط enabled را عوض می‌کند
+        if (atrack) { try { atrack.enabled = !!ST.micOn; } catch (e) { /* ignore */ } }
+        aSender.replaceTrack(atrack).catch(function () {});
       }
       if (peer.videoSender) {
         const track = ST.sharing && ST.screenTrack ? ST.screenTrack : (ST.camOn && ST.camTrack ? ST.camTrack : null);
@@ -1050,6 +1083,7 @@
   function pickMicTrack() {
     const p = ST.micPipeline;
     if (!p) return null;
+    if (p.forceRaw) return p.rawTrack || p.destTrack;
     const ctx = ST.audioCtx;
     if (ctx && ctx.state === 'running' && p.destTrack) return p.destTrack;
     return p.rawTrack || p.destTrack;
@@ -1072,7 +1106,7 @@
     }
     if (ST.micPipeline) {
       const p = ST.micPipeline;
-      try { p.src.disconnect(); p.hp.disconnect(); p.lp.disconnect(); p.gate.disconnect(); p.agc.disconnect(); p.comp.disconnect(); p.presence.disconnect(); p.shelf.disconnect(); p.gain.disconnect(); } catch (e) { /* ignore */ }
+      try { p.src.disconnect(); p.hp.disconnect(); p.lp.disconnect(); p.gate.disconnect(); p.agc.disconnect(); p.comp.disconnect(); p.presence.disconnect(); p.shelf.disconnect(); p.gain.disconnect(); p.silent.disconnect(); } catch (e) { /* ignore */ }
       try { if (p.destTrack) p.destTrack.stop(); } catch (e) { /* ignore */ }
       ST.micPipeline = null;
     }
@@ -1104,12 +1138,18 @@
     const gain = ctx.createGain();
     gain.gain.value = ST.micGain * (ST.micBoost ? 1.8 : 1);
     const dest = ctx.createMediaStreamDestination();
+    // آنالایزر خروجی برای بررسی زنده بودن صدای پردازش‌شده + اتصال ساکت به خروجی تا موتور صدا همیشه گراف را پردازش کند
+    const outAn = ctx.createAnalyser(); outAn.fftSize = 256; outAn.smoothingTimeConstant = 0.6;
+    const silent = ctx.createGain(); silent.gain.value = 0;
     src.connect(an);
-    src.connect(hp); hp.connect(lp); lp.connect(gate); gate.connect(agc); agc.connect(comp); comp.connect(presence); presence.connect(shelf); shelf.connect(gain); gain.connect(dest);
+    src.connect(hp); hp.connect(lp); lp.connect(gate); gate.connect(agc); agc.connect(comp); comp.connect(presence); presence.connect(shelf); shelf.connect(gain);
+    gain.connect(dest);
+    gain.connect(outAn);
+    gain.connect(silent); silent.connect(ctx.destination);
     const rawTrack = raw.getAudioTracks()[0] || null;
     gateOpenUntil = 0;
     agcValue = 1;
-    ST.micPipeline = { src: src, hp: hp, lp: lp, gate: gate, agc: agc, an: an, comp: comp, presence: presence, shelf: shelf, gain: gain, dest: dest, rawTrack: rawTrack, destTrack: dest.stream.getAudioTracks()[0], track: null };
+    ST.micPipeline = { src: src, hp: hp, lp: lp, gate: gate, agc: agc, an: an, comp: comp, presence: presence, shelf: shelf, gain: gain, dest: dest, outAn: outAn, silent: silent, forceRaw: false, silentTicks: 0, rawTrack: rawTrack, destTrack: dest.stream.getAudioTracks()[0], track: null };
     ST.micPipeline.track = pickMicTrack();
     return ST.micPipeline;
   }
@@ -1142,7 +1182,19 @@
       if (ST.micPipeline && ST.micPipeline.track) ST.micPipeline.track.enabled = true;
       ST.micOn = true;
       ST.pendingMicReq = false;
-      Object.keys(ST.peers).forEach(function (uid) { attachLocalTracks(ST.peers[uid]); });
+      Object.keys(ST.peers).forEach(function (uid) {
+        const peer = ST.peers[uid];
+        attachLocalTracks(peer);
+        // مطمئن شو فرستنده ترک میکروفون را واقعاً گرفته باشد
+        setTimeout(function () {
+          try {
+            const snd = audioSenderOf(peer);
+            if (snd && ST.micOn && ST.micPipeline && snd.track !== ST.micPipeline.track) {
+              snd.replaceTrack(ST.micPipeline.track).catch(function () {});
+            }
+          } catch (e) { /* ignore */ }
+        }, 400);
+      });
       send({ t: 'meet:update', mic: true });
       attachAllAnalysers();
     } catch (e) {

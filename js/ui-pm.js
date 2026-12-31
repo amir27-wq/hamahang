@@ -284,6 +284,8 @@
     area.innerHTML = ctx +
       '<div class="composer-shell"><div class="composer-top">' +
         '<button type="button" class="composer-btn" data-action="pm-attach" title="افزودن تصویر">' + icon('image', 20) + '</button>' +
+        '<a class="composer-btn pm-upload-link" href="https://uploadkon.ir" target="_blank" rel="noopener noreferrer" title="آپلود فایل در uploadkon.ir">' + icon('upload', 20) + '</a>' +
+        '<button type="button" class="composer-btn" data-action="pm-paste" title="چسباندن از کلیپ‌بورد">' + icon('copy', 20) + '</button>' +
         '<textarea class="composer-input" id="pmComposerInput" data-pm-input rows="1" maxlength="2000" placeholder="پیام خصوصی‌ات رو بنویس…">' + U.esc(draft) + '</textarea>' +
         '<button type="button" class="composer-btn optional" data-action="pm-emoji" title="ایموجی">' + icon('smile', 20) + '</button>' +
         '<button type="button" class="composer-btn send-btn" data-action="pm-send" id="pmSendBtn" title="ارسال (Enter)" ' + (canSend ? '' : 'disabled') + '>' + icon('send', 19, 'rtl-flip') + '</button>' +
@@ -337,8 +339,7 @@
     }
   }
 
-  function handleFilePicked(input) {
-    const file = input && input.files && input.files[0];
+  function attachFile(file) {
     if (!file) return;
     if (String(file.type || '').indexOf('image/') !== 0) { U.toast('فقط فایل تصویری (JPG، PNG، GIF، WebP) می‌تونی پیوست کنی.', 'error'); return; }
     if (file.size > 1.5 * 1024 * 1024) { U.toast('حجم تصویر باید کمتر از ۱.۵ مگابایت باشد.', 'error'); return; }
@@ -351,6 +352,38 @@
     }).catch(function (ex) {
       U.toast((ex && ex.message) || 'آپلود تصویر ممکن نشد.', 'error');
     });
+  }
+
+  function handleFilePicked(input) {
+    attachFile(input && input.files && input.files[0]);
+    if (input) input.value = '';
+  }
+
+  // چسباندن از کلیپ‌بورد: اگر عکس بود پیوست می‌شود، وگرنه متن در کادر پیام گذاشته می‌شود
+  async function pasteFromClipboard() {
+    try {
+      if (navigator.clipboard && navigator.clipboard.read) {
+        const items = await navigator.clipboard.read();
+        for (let i = 0; i < items.length; i++) {
+          const item = items[i];
+          const imgType = (item.types || []).find(function (t) { return t.indexOf('image/') === 0; });
+          if (imgType) {
+            const blob = await item.getType(imgType);
+            const ext = imgType.split('/')[1] || 'png';
+            attachFile(new File([blob], 'clipboard.' + ext, { type: imgType }));
+            return;
+          }
+        }
+      }
+    } catch (e) { /* ممکن است فقط خواندن متن مجاز باشد */ }
+    let text = '';
+    try {
+      if (navigator.clipboard && navigator.clipboard.readText) text = await navigator.clipboard.readText();
+    } catch (e) { text = ''; }
+    if (!text) { U.toast('چیزی در کلیپ‌بورد نیست یا اجازهٔ دسترسی به کلیپ‌بورد داده نشده.', 'info'); return; }
+    const ta = document.getElementById('pmComposerInput');
+    if (ta) { insertAtCursor(ta, text); ta.focus(); }
+    else { st().pmDraft = String(st().pmDraft || '') + text; renderComposer(); }
   }
 
   async function sendCurrent() {
@@ -521,6 +554,7 @@
     const inp = document.getElementById('pmFileInput');
     if (inp) { inp.value = ''; inp.click(); }
   };
+  actions['pm-paste'] = function () { return pasteFromClipboard(); };
   actions['pm-emoji'] = function () {
     MR.shell.pickEmoji('افزودن ایموجی به پیام', function (emoji) {
       const ta = document.getElementById('pmComposerInput');
