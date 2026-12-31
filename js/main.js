@@ -30,6 +30,31 @@
 
   let sidebarTimer = null;
 
+  // =========================================================================
+  // GAMING MODE — کم‌مصرف برای بازی آنلاین (همهٔ امکانات فعال می‌مانند)
+  // =========================================================================
+  const GAMING_KEY = 'hamahang_gaming_v1';
+  const gaming = { on: false };
+  try { gaming.on = localStorage.getItem(GAMING_KEY) === '1'; } catch (e) { /* ignore */ }
+  function applyGamingUI() {
+    document.body.classList.toggle('gaming-mode', gaming.on);
+    try { localStorage.setItem(GAMING_KEY, gaming.on ? '1' : '0'); } catch (e) { /* ignore */ }
+  }
+  MR.gaming = {
+    get on() { return gaming.on; },
+    apply: applyGamingUI,
+    toggle: function () {
+      gaming.on = !gaming.on;
+      applyGamingUI();
+      if (gaming.on && MR.db && MR.db.trimForGaming) MR.db.trimForGaming();
+      if (MR.shell && MR.shell.renderSidebar) MR.shell.renderSidebar();
+      U.toast(gaming.on
+        ? 'حالت گیمینگ روشن شد: مصرف اینترنت و حافظه کم شد و افکت‌های سنگین خاموش شدند.'
+        : 'حالت گیمینگ خاموش شد.', 'info');
+    }
+  };
+  applyGamingUI();
+
   function isMobile() { return window.innerWidth <= 860; }
   function isNarrow() { return window.innerWidth <= 1020; }
   function curGroup() { return st.view === 'group' ? db.getGroup(st.groupId) : null; }
@@ -174,7 +199,6 @@
   }
 
   async function navigate(groupId, channelKey) {
-    if (st.view === 'didar' && MR.meet && MR.meet.isInRoom && MR.meet.isInRoom()) MR.meet.leaveRoom();
     const uid = db.currentUserId();
     let g = db.getGroup(groupId);
     if (!uid || !g || !g.members[uid]) { U.toast('گروه پیدا نشد یا عضو آن نیستی.', 'error'); return; }
@@ -214,7 +238,6 @@
   }
 
   function goHome() {
-    if (st.view === 'didar' && MR.meet && MR.meet.isInRoom && MR.meet.isInRoom()) MR.meet.leaveRoom();
     st.view = 'home';
     st.groupId = null;
     st.channelKey = null;
@@ -546,6 +569,7 @@
   // =========================================================================
   actions['player-toggle'] = function () { MR.player.toggle(); };
   actions['player-boost'] = function () { MR.player.toggleBoost(); };
+  actions['toggle-gaming'] = function () { MR.gaming.toggle(); };
   actions['player-retry'] = function () { MR.player.retryPlay(); };
   actions['player-prev'] = function () { MR.player.prev(); };
   actions['player-next'] = function () { MR.player.next(); };
@@ -769,12 +793,13 @@
       U.toast('نشستت منقضی شد؛ دوباره وارد حساب شو.', 'info');
     });
 
+    let bgTicks = 0;
     setInterval(function () {
-      if (db.currentUserId()) {
-        MR.chat.renderTyping();
-        MR.shell.refreshLiveIndicators();
-        if (st.view === 'home') { /* live chips refreshed via live:changed */ }
-      }
+      if (!db.currentUserId()) return;
+      bgTicks++;
+      if (MR.gaming && MR.gaming.on && (bgTicks % 4) !== 0) return;
+      MR.chat.renderTyping();
+      MR.shell.refreshLiveIndicators();
     }, 1500);
   }
 

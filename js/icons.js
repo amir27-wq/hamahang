@@ -61,7 +61,8 @@
     video: '<rect x="2" y="6" width="13" height="12" rx="3"/><path d="m15 10 6-3v10l-6-3z"/>',
     videoOff: '<path d="M10.5 6H12a3 3 0 0 1 3 3v1.5M15 13.5V15a3 3 0 0 1-3 3H5a3 3 0 0 1-3-3V9a3 3 0 0 1 3-3M21 7v10l-6-3"/><path d="m2 2 20 20"/>',
     screen: '<rect x="2" y="4" width="20" height="13" rx="2.5"/><path d="M8 21h8M12 17v4"/>',
-    screenOff: '<path d="M3.5 4.5A2.5 2.5 0 0 1 4.5 4H19.5A2.5 2.5 0 0 1 22 6.5v8a2.5 2.5 0 0 1-2.5 2.5H9M2 6v8.5A2.5 2.5 0 0 0 4.5 17H6M8 21h8M12 17v4"/><path d="m2 2 20 20"/>'
+    screenOff: '<path d="M3.5 4.5A2.5 2.5 0 0 1 4.5 4H19.5A2.5 2.5 0 0 1 22 6.5v8a2.5 2.5 0 0 1-2.5 2.5H9M2 6v8.5A2.5 2.5 0 0 0 4.5 17H6M8 21h8M12 17v4"/><path d="m2 2 20 20"/>',
+    gamepad: '<rect x="2" y="7" width="20" height="11" rx="5"/><path d="M7 11v3M5.5 12.5h3"/><circle cx="16" cy="11.6" r="1"/><circle cx="18.5" cy="14.2" r="1"/>'
   };
 
   MR.icon = function (name, size, cls) {

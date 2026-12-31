@@ -200,7 +200,7 @@
     }
   }
 
-  async function loadTrack(track) {
+  async function loadTrack(track, opts) {
     const token = ++loadToken;
     state.loading = true;
     state.needsGesture = false;
@@ -229,7 +229,9 @@
       return false;
     }
     applyVolume();
-    await waitMetadata(7000);
+    // در پخش زنده منتظر ماندن طولانی برای متادیتا باعث تأخیر و ناهماهنگی می‌شود؛ کوتاه صبر می‌کنیم
+    const waitMs = (opts && opts.fast) ? 1100 : 7000;
+    await waitMetadata(waitMs);
     if (token !== loadToken) return false;
     state.loading = false;
     if (audio.error) {
@@ -288,6 +290,16 @@
     state.duration = effectiveDuration();
     emitProgress();
     emitChange();
+  });
+  audio.addEventListener('canplay', function () {
+    if (!state.connection || !state.live) return;
+    if (state.role !== 'listener') return;
+    if (state.pendingLiveSync) {
+      state.pendingLiveSync = false;
+      syncToSession(state.live, true);
+    } else {
+      syncToSession(state.live, false);
+    }
   });
   audio.addEventListener('error', function () {
     if (!audio.getAttribute('src') || !audio.src) return;
@@ -398,6 +410,7 @@
     state.queue = [];
     state.index = -1;
     state.needsGesture = false;
+    state.pendingLiveSync = false;
     state.shuffle = !!prefs.shuffle;
     MR.presence.setStage(null);
   }
@@ -438,6 +451,7 @@
     state.queue = [];
     state.index = -1;
     state.needsGesture = false;
+    state.pendingLiveSync = false;
     emitChange();
     if (wasListening && !opts.silent) U.toast('اجرای زنده تمام شد. حالا می‌تونی خودت پخش رو شروع کنی.', 'info');
   }
@@ -497,7 +511,7 @@
     emitChange();
     // بلافاصله «در حال آماده‌سازی» را اعلام کن تا شنوندگان همان لحظه آهنگ را پیش‌بارگذاری کنند
     publishLive();
-    const ok = await loadTrack(items[0].track);
+    const ok = await loadTrack(items[0].track, { fast: true });
     if (state.role !== 'host' || !state.live || !state.connection || state.connection.channelId !== stageId) return;
     if (!ok) {
       state.live = null; state.role = null; state.current = null; state.queue = []; state.index = -1;
@@ -527,7 +541,7 @@
     emitChange();
     // اعلام فوری آهنگ بعدی پیش از لود شدن؛ شنوندگان هم‌زمان با میزبان آن را لود می‌کنند
     publishLive();
-    const ok = await loadTrack(item.track);
+    const ok = await loadTrack(item.track, { fast: true });
     if (!ok || state.role !== 'host' || !state.live || !state.connection || state.connection.channelId !== stageId) return;
     const started = await attemptPlay();
     publishLive();
@@ -586,12 +600,13 @@
     const drift = Math.abs((audio.currentTime || 0) - target);
     const canSeek = audio.readyState >= 1;
     if (session.isPlaying) {
-      if (canSeek && (force || drift > 0.8)) {
+      if (!canSeek) state.pendingLiveSync = true;
+      if (canSeek && (force || drift > 0.55)) {
         try { audio.currentTime = target; } catch (e) { /* ignore */ }
       }
       if (audio.paused && (!state.needsGesture || force)) attemptPlay();
     } else {
-      if (canSeek && (force || drift > 0.4)) {
+      if (canSeek && (force || drift > 0.35)) {
         try { audio.currentTime = target; } catch (e) { /* ignore */ }
       }
       if (!audio.paused) audio.pause();
@@ -646,7 +661,7 @@
     if (changed) {
       state.needsGesture = false;
       emitChange();
-      loadTrack(session.track).then(function (ok) {
+      loadTrack(session.track, { fast: true }).then(function (ok) {
         if (!ok || !state.connection || !state.live || state.live.id !== session.id) return;
         if (state.role === 'host' && (state.live.controllerId || state.live.hostId) !== currentUserId()) return;
         syncToSession(state.live, true);

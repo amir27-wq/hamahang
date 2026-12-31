@@ -468,7 +468,7 @@ store.bus.on('live:end', (ev) => {
 // ---------------------------------------------------------------------------
 // دیدار (Meet) — in-memory meeting rooms; every record auto-expires after 5s
 // ---------------------------------------------------------------------------
-const MEET_TTL = 5000;
+const MEET_TTL = 5 * 60 * 1000;
 const meetRooms = new Map();
 
 function meetUserInfo(userId) {
@@ -555,7 +555,7 @@ function meetJoinRoom(roomId, userId) {
   return room;
 }
 
-// پاک‌سازی خودکار: هر عضو/پیام/جلسه‌ای که ۵ ثانیه فعالیت نداشته باشد حذف می‌شود
+// پاک‌سازی خودکار: هر عضو/پیام/جلسه‌ای که ۵ دقیقه فعالیت نداشته باشد حذف می‌شود
 function meetPrune() {
   const cutoff = Date.now() - MEET_TTL;
   for (const [rid, room] of Array.from(meetRooms)) {
@@ -668,6 +668,20 @@ function handleMeetMessage(ws, conn, m) {
     p.mic = false;
     p.lastSeen = Date.now();
     meetSendToUser(p.userId, { t: 'meet:force', action: 'mic-off' });
+    meetSendRoom(room);
+    return;
+  }
+  if (m.t === 'meet:mute-all') {
+    const room = conn.meet ? meetRooms.get(conn.meet) : null;
+    if (!room || room.hostId !== conn.userId) return;
+    room.participants.forEach(function (p) {
+      if (p.userId === room.hostId) return;
+      if (p.mic) {
+        p.mic = false;
+        meetSendToUser(p.userId, { t: 'meet:force', action: 'mic-off' });
+      }
+    });
+    room.chat.push({ id: store.uid('mc'), userId: null, name: 'سیستم', text: 'میزبان میکروفون همه را بست.', at: Date.now(), system: true });
     meetSendRoom(room);
     return;
   }

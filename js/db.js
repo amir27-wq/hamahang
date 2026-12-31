@@ -372,6 +372,15 @@
     const list = state.messages[m.channelId] = state.messages[m.channelId] || [];
     const i = list.findIndex(function (x) { return x.id === m.id; });
     if (i === -1) list.push(m); else list[i] = m;
+    if (MR.gaming && MR.gaming.on && list.length > 160) list.splice(0, list.length - 140);
+  }
+
+  // در حالت گیمینگ حافظهٔ پیام‌های قدیمی آزاد می‌شود
+  function trimForGaming() {
+    Object.keys(state.messages).forEach(function (cid) {
+      const list = state.messages[cid];
+      if (list && list.length > 120) state.messages[cid] = list.slice(-120);
+    });
   }
 
   function removeMessage(channelId, msgId) {
@@ -658,8 +667,12 @@
     };
     sock.onerror = function () { /* handled by onclose */ };
     if (!pingTimer) {
+      let pingN = 0;
       pingTimer = setInterval(function () {
-        if (wsOpen()) wsSend({ t: 'ping' });
+        if (!wsOpen()) return;
+        pingN++;
+        if (MR.gaming && MR.gaming.on && (pingN % 3) !== 0) return;
+        wsSend({ t: 'ping' });
       }, 20000);
     }
   }
@@ -799,15 +812,19 @@
 
   // keepalive presence (stage membership) while connected
   if (typeof setInterval !== 'undefined') {
+    let presenceN = 0;
     setInterval(function () {
-      if (state.me && wsOpen()) sendPresence();
+      if (!state.me || !wsOpen()) return;
+      presenceN++;
+      if (MR.gaming && MR.gaming.on && (presenceN % 3) !== 0) return;
+      sendPresence();
     }, 10000);
   }
 
+  // خروج از صفحه/برنامه پخش زنده را قطع نمی‌کند؛ فقط با پایان اجرا یا قطع از استیج تمام می‌شود
   window.addEventListener('pagehide', function () {
     try {
-      if (MR.player && MR.player.isHost && MR.player.isHost()) MR.player.endLive();
-      wsSend({ t: 'presence', status: currentStatusForPresence() || 'online', stageId: null });
+      wsSend({ t: 'presence', status: currentStatusForPresence() || 'online', stageId: localStageId });
     } catch (e) { /* ignore */ }
   });
 
@@ -860,6 +877,7 @@
     getReads: getReads, markRead: markRead, getUnread: getUnread, getGroupUnread: getGroupUnread,
     getFavs: getFavs, toggleFav: toggleFav,
     getLive: getLive, setLive: setLive, claimLive: claimLive, setLiveController: setLiveController, endLive: endLive, activeLives: activeLives,
-    wsSend: wsSend, isSocketOpen: wsOpen, sendBus: sendBus, makeInviteCode: makeInviteCode, uploadFile: uploadFile
+    wsSend: wsSend, isSocketOpen: wsOpen, sendBus: sendBus, makeInviteCode: makeInviteCode, uploadFile: uploadFile,
+    trimForGaming: trimForGaming
   };
 })();

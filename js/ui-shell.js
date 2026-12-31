@@ -35,7 +35,7 @@
     const groups = db.userGroups(uid);
     let html = '';
     html += '<button type="button" class="rail-btn rail-home ' + (st.view === 'home' ? 'active' : '') + '" data-action="go-home" data-tip="خانه و کاوش" aria-label="خانه">' + icon('home', 22) + '</button>';
-    html += '<button type="button" class="rail-btn rail-didar ' + (st.view === 'didar' ? 'active' : '') + '" data-action="go-didar" data-tip="دیدار — تماس تصویری و اشتراک صفحه" aria-label="دیدار">' + icon('video', 22) + '</button>';
+    html += '<button type="button" class="rail-btn rail-didar ' + (st.view === 'didar' ? 'active' : '') + '" data-action="go-didar" data-tip="دیدار — تماس تصویری و اشتراک صفحه" aria-label="دیدار">' + icon('video', 22) + ((MR.meet && MR.meet.isInRoom && MR.meet.isInRoom()) ? '<span class="rail-live-dot"></span>' : '') + '</button>';
     html += '<div class="rail-sep"></div>';
     groups.forEach(function (g) {
       const active = st.view === 'group' && st.groupId === g.id;
@@ -69,6 +69,7 @@
           '<span class="u-meta"><span class="u-name">' + U.esc(u.displayName) + '</span><span class="u-tag">@' + U.esc(u.username) + '</span></span>' +
         '</button>' +
         '<button type="button" class="icon-btn ' + (muted ? 'active' : '') + '" data-action="toggle-mute" data-side-mute title="' + (muted ? 'باصدا کن' : 'بی‌صدا کن') + '">' + icon(muted ? 'volumeX' : 'headphones', 19) + '</button>' +
+        '<button type="button" class="icon-btn ' + (MR.gaming && MR.gaming.on ? 'gaming-on' : '') + '" data-action="toggle-gaming" title="' + (MR.gaming && MR.gaming.on ? 'خاموش کردن حالت گیمینگ' : 'حالت گیمینگ — کم‌مصرف برای بازی آنلاین') + '">' + icon('gamepad', 19) + '</button>' +
         '<button type="button" class="icon-btn" data-action="open-profile" title="تنظیمات حساب">' + icon('settings', 19) + '</button>' +
         '<button type="button" class="icon-btn danger" data-action="logout" title="خروج از حساب">' + icon('logout', 19) + '</button>' +
       '</div>'
