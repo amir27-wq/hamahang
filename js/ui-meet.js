@@ -59,6 +59,7 @@
     pendingMicReq: false,
     micGain: 1,
     micBoost: false,
+    zeroDelay: false,
     denoise: true,
     denoiseLevel: 60,
     enhance: false,
@@ -109,6 +110,7 @@
       if (typeof p.denoiseLevel === 'number') ST.denoiseLevel = Math.max(0, Math.min(100, p.denoiseLevel));
       else if (typeof p.denoise === 'boolean' && !p.denoise) ST.denoiseLevel = 0;
       if (typeof p.enhance === 'boolean') ST.enhance = p.enhance;
+      if (typeof p.zeroDelay === 'boolean') ST.zeroDelay = p.zeroDelay;
       if (typeof p.micDeviceId === 'string') ST.micDeviceId = p.micDeviceId;
       if (typeof p.speakerDeviceId === 'string') ST.speakerDeviceId = p.speakerDeviceId;
     } catch (e) { /* ignore */ }
@@ -117,7 +119,7 @@
     try {
       localStorage.setItem(AUDIO_PREF_KEY, JSON.stringify({
         micGain: ST.micGain, micBoost: ST.micBoost, denoiseLevel: ST.denoiseLevel,
-        enhance: ST.enhance, micDeviceId: ST.micDeviceId, speakerDeviceId: ST.speakerDeviceId
+        enhance: ST.enhance, zeroDelay: ST.zeroDelay, micDeviceId: ST.micDeviceId, speakerDeviceId: ST.speakerDeviceId
       }));
     } catch (e) { /* ignore */ }
   }
@@ -411,6 +413,8 @@
         '<span class="meet-ctl-ico">' + icon(ST.sharing ? 'screenOff' : 'screen', 20) + '</span><span class="meet-ctl-label">اشتراک صفحه</span></button>' +
       '<button type="button" class="meet-ctl ' + (ST.hand ? 'active' : '') + '" data-action="meet-toggle-hand" title="بالا بردن دست">' +
         '<span class="meet-ctl-ico">' + icon('hand', 20) + '</span><span class="meet-ctl-label">دست</span></button>' +
+      '<button type="button" class="meet-ctl ' + (ST.zeroDelay ? 'active' : '') + '" data-action="meet-toggle-zerodelay" title="Zero Delay Game Mode — کمترین تأخیر صدا برای بازی (بهترین نتیجه با هدفون)">' +
+        '<span class="meet-ctl-ico">' + icon('zap', 20) + '</span><span class="meet-ctl-label">Zero Delay</span></button>' +
       '<button type="button" class="meet-ctl ' + (ST.panel === 'people' && ST.sideOpen ? 'active' : '') + '" data-action="meet-toggle-panel" data-panel="people" title="اعضای جلسه">' +
         '<span class="meet-ctl-ico">' + icon('users', 20) + '</span><span class="meet-ctl-label">اعضا</span>' + (reqCount ? '<span class="meet-ctl-badge">' + reqCount + '</span>' : '') + '</button>' +
       '<button type="button" class="meet-ctl ' + (ST.panel === 'chat' && ST.sideOpen ? 'active' : '') + '" data-action="meet-toggle-panel" data-panel="chat" title="گفتگوی متنی">' +
@@ -736,8 +740,15 @@
           const nowQ = Date.now();
           if (!peer.mediaProbe) peer.mediaProbe = { in: 0, out: 0, inAt: nowQ, outAt: nowQ };
           const mp = peer.mediaProbe;
-          if (audioIn > mp.in) { mp.in = audioIn; mp.inAt = nowQ; }
-          if (audioOut > mp.out) { mp.out = audioOut; mp.outAt = nowQ; }
+          const inGrew = audioIn > mp.in, outGrew = audioOut > mp.out;
+          if (inGrew) { mp.in = audioIn; mp.inAt = nowQ; }
+          if (outGrew) { mp.out = audioOut; mp.outAt = nowQ; }
+          if (ST.zeroDelay && ST.relayPeers[uid] && cs === 'connected') {
+            // اگر اتصال مستقیم واقعاً صدا رد و بدل می‌کند، برای تأخیر کمتر به همان مسیر مستقیم برگرد
+            if (inGrew || outGrew) peer.p2pGood = (peer.p2pGood || 0) + 1;
+            else peer.p2pGood = 0;
+            if (peer.p2pGood >= 2) { peer.p2pGood = 0; switchPeerToP2P(uid); }
+          }
           if (cs === 'connected' && !ST.relayPeers[uid]) {
             const rp = participantById(uid);
             if (rp && rp.mic && nowQ - mp.inAt > 5500) enableRelayFor(uid);
@@ -959,6 +970,8 @@
         peer.connectedAt = Date.now();
         peer.stuckSince = 0;
         ST.peerRetries[uid] = 0;
+        tuneReceiverLowLatency(peer);
+        if (ST.zeroDelay && peer.relay) switchPeerToP2P(uid);
         return;
       }
       if (cs === 'failed') { schedulePeerRetry(peer); return; }
@@ -969,6 +982,7 @@
       }
     };
     attachLocalTracks(peer);
+    tuneReceiverLowLatency(peer);
     return peer;
   }
 
@@ -983,6 +997,7 @@
       });
     } catch (e) { /* ignore */ }
     attachLocalTracks(peer);
+    tuneReceiverLowLatency(peer);
   }
 
   function audioSenderOf(peer) {
@@ -1067,13 +1082,18 @@
     try { rc.mute.disconnect(); } catch (e) { /* ignore */ }
   }
 
+  function relayFrame() {
+    // در حالت Zero Delay فریم‌های ۲۰ میلی‌ثانیه‌ای تا تأخیر رله کم شود
+    return ST.zeroDelay ? 320 : RELAY_FRAME;
+  }
+
   function ensureRelayCapture() {
     if (ST.relayCap) return;
     const ctx = ST.audioCtx;
     const p = ST.micPipeline;
     if (!ctx || !p || !p.src) return;
     try {
-      const proc = ctx.createScriptProcessor(2048, 1, 1);
+      const proc = ctx.createScriptProcessor(ST.zeroDelay ? 1024 : 2048, 1, 1);
       const mute = ctx.createGain();
       mute.gain.value = 0;
       ST.relayAcc = new Int16Array(0);
@@ -1089,7 +1109,7 @@
           merged.set(prev, 0);
           merged.set(i16, prev.length);
           ST.relayAcc = merged;
-          if (ST.relayAcc.length < RELAY_FRAME) return;
+          if (ST.relayAcc.length < relayFrame()) return;
           const useLen = ST.relayAcc.length - (ST.relayAcc.length % 2);
           const chunk = ST.relayAcc.subarray(0, useLen);
           const b64 = b64FromInt16(chunk);
@@ -1160,8 +1180,10 @@
       src.connect(g);
       const rs = ST.relayRecv[uid] = ST.relayRecv[uid] || { nextAt: 0, sources: [] };
       const nowT = ctx.currentTime;
-      if (!rs.nextAt || rs.nextAt < nowT + 0.02) rs.nextAt = nowT + 0.08;
-      if (rs.nextAt > nowT + 0.6) rs.nextAt = nowT + 0.12;
+      // در حالت Zero Delay بافر پخش تا حد امکان کوچک نگه داشته می‌شود
+      const zd = ST.zeroDelay;
+      if (!rs.nextAt || rs.nextAt < nowT + (zd ? 0.006 : 0.02)) rs.nextAt = nowT + (zd ? 0.022 : 0.08);
+      if (rs.nextAt > nowT + (zd ? 0.16 : 0.6)) rs.nextAt = nowT + (zd ? 0.03 : 0.12);
       src.start(rs.nextAt);
       rs.nextAt += buf.duration;
       rs.sources.push(src);
@@ -1191,15 +1213,73 @@
     });
   }
 
+  // =========================================================================
+  // Zero Delay Game Mode — کمترین تأخیر ممکن برای صدای جلسه
+  // =========================================================================
+  // بافر پخش WebRTC هر گیرنده را به کمترین مقدار می‌برد (Chrome/Edge/اندروید و مرورگرهای جدید)
+  function tuneReceiverLowLatency(peer) {
+    if (!peer || !peer.pc) return;
+    try {
+      peer.pc.getReceivers().forEach(function (rcv) {
+        if (!rcv) return;
+        try {
+          const kind = rcv.track && rcv.track.kind;
+          if (kind && kind !== 'audio') return;
+        } catch (e) { /* ignore */ }
+        try { rcv.jitterBufferTarget = ST.zeroDelay ? 10 : 0; } catch (e) { /* ignore */ }
+        try { rcv.playoutDelayHint = ST.zeroDelay ? 0 : null; } catch (e) { /* ignore */ }
+      });
+    } catch (e) { /* ignore */ }
+  }
+
+  // اگر رله فعال است ولی اتصال مستقیم واقعاً برقرار شده، برای تأخیر کمتر به مسیر مستقیم برمی‌گردیم
+  function switchPeerToP2P(uid) {
+    const peer = ST.peers[uid];
+    delete ST.relayPeers[uid];
+    const rr = ST.relayRecv[uid];
+    if (rr) {
+      (rr.sources || []).forEach(function (s) { try { s.stop(); s.disconnect(); } catch (e) { /* ignore */ } });
+      delete ST.relayRecv[uid];
+    }
+    if (!peer) return;
+    peer.relay = false;
+    peer.mediaProbe = null;
+    tuneReceiverLowLatency(peer);
+    routePeerAudio(peer);
+  }
+
+  function applyZeroDelay() {
+    Object.keys(ST.peers).forEach(function (uid) {
+      const peer = ST.peers[uid];
+      if (!peer) return;
+      tuneReceiverLowLatency(peer);
+      if (ST.zeroDelay && peer.relay && peer.pc && peer.pc.connectionState === 'connected') switchPeerToP2P(uid);
+    });
+    // اندازهٔ فریم‌های رله و محدودیت‌های میکروفون را با حالت جدید هماهنگ کن
+    if (ST.relayCap) {
+      destroyRelayCapture();
+      if (ST.micOn && Object.keys(ST.relayPeers).length) ensureRelayCapture();
+    }
+    if (ST.micPipeline) {
+      if (ST.micOn) rebuildMic();
+      else destroyMicPipeline();
+    }
+    scheduleRender();
+  }
+
   events.on('meet:relay', function (m) {
-    if (!ST.joined || !m || !m.from || m.from === ST.selfId || !m.data) return;
-    const peer = ST.peers[m.from];
+    if (!ST.joined || !m || m.from === ST.selfId || !m.data) return;
+    const fromId = m.from;
+    if (!fromId) return;
+    const peer = ST.peers[fromId];
     if (!peer) return;
     if (!peer.relay) {
-      enableRelayFor(m.from);
+      // در Zero Delay اگر مستقیم وصل است، همان مستقیم می‌مانیم
+      if (ST.zeroDelay && peer.pc && peer.pc.connectionState === 'connected') return;
+      enableRelayFor(fromId);
       peer.relay = true;
     }
-    playRelayChunk(m.from, m.data);
+    playRelayChunk(fromId, m.data);
   });
 
   // صدای اعضا از طریق یک عنصر <video> مخفی پخش می‌شود (پایدارترین راه در کروم دسکتاپ و سافاری)
@@ -1420,6 +1500,7 @@
         flushIce(peer);
         const ans = await peer.pc.createAnswer();
         await peer.pc.setLocalDescription(ans);
+        tuneReceiverLowLatency(peer);
         send({ t: 'rtc:signal', to: m.from, data: { type: 'answer', sdp: peer.pc.localDescription } });
       } catch (e) { /* ignore */ }
       return;
@@ -1431,6 +1512,7 @@
         await peer.pc.setRemoteDescription(new RTCSessionDescription(d.sdp));
         bindTransceivers(peer);
         flushIce(peer);
+        tuneReceiverLowLatency(peer);
       } catch (e) { /* ignore */ }
       return;
     }
@@ -1486,7 +1568,10 @@
   async function buildMicPipeline() {
     if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) throw new Error('دسترسی به میکروفون ممکن نیست.');
     destroyMicPipeline();
-    const audio = { echoCancellation: true, noiseSuppression: denoiseActive(), autoGainControl: true, channelCount: 1 };
+    // در Zero Delay پردازش‌های اضافهٔ مرورگر (حذف اکو/نویز) خاموش می‌شوند تا تأخیر ضبط کم شود
+    const audio = ST.zeroDelay
+      ? { echoCancellation: false, noiseSuppression: false, autoGainControl: true, channelCount: 1 }
+      : { echoCancellation: true, noiseSuppression: denoiseActive(), autoGainControl: true, channelCount: 1 };
     if (ST.micDeviceId) audio.deviceId = { ideal: ST.micDeviceId };
     const raw = await navigator.mediaDevices.getUserMedia({ audio: audio, video: false });
     ST.rawMic = raw;
@@ -1797,6 +1882,15 @@
     ST.hand = !ST.hand;
     send({ t: 'meet:update', hand: ST.hand });
     scheduleRender();
+  };
+  actions['meet-toggle-zerodelay'] = function () {
+    ST.zeroDelay = !ST.zeroDelay;
+    saveAudioPrefs();
+    try { applyZeroDelay(); } catch (e) { /* ignore */ }
+    U.toast(ST.zeroDelay
+      ? 'Zero Delay Game Mode روشن شد: تأخیر صدا به کمترین مقدار رسید. برای بهترین نتیجه از هدفون استفاده کن.'
+      : 'Zero Delay Game Mode خاموش شد.', ST.zeroDelay ? 'success' : 'info');
+    if (typeof playTone === 'function') { try { playTone(ST.zeroDelay ? 'join' : 'leave'); } catch (e) { /* ignore */ } }
   };
   actions['meet-toggle-micboost'] = function () {
     ST.micBoost = !ST.micBoost;
