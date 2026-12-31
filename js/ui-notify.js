@@ -5,10 +5,10 @@
   const icon = MR.icon;
 
   const KEY = 'hamahang_notify_v1';
-  const ST = { enabled: true, muted: {} };
+  const ST = { enabled: false, muted: {} };
   try {
     const p = JSON.parse(localStorage.getItem(KEY) || '{}') || {};
-    if (typeof p.enabled === 'boolean') ST.enabled = p.enabled;
+    ST.enabled = !!p.enabled;
     ST.muted = (p && p.muted && typeof p.muted === 'object') ? p.muted : {};
   } catch (e) { /* ignore */ }
 
@@ -18,8 +18,7 @@
 
   function supported() { return typeof window.Notification !== 'undefined'; }
   function permission() { return supported() ? Notification.permission : 'unsupported'; }
-  function deviceReady() { return supported() && Notification.permission === 'granted'; }
-  function isOn() { return ST.enabled; }
+  function isOn() { return supported() && Notification.permission === 'granted' && ST.enabled; }
 
   function channelKey(id) { return 'ch:' + id; }
   function groupKey(id) { return 'g:' + id; }
@@ -51,120 +50,33 @@
     } catch (e) { return undefined; }
   }
 
-  // ---------------- service worker (برای اعلان دستگاه در اندروید/کروم) ----------------
-  let swReg = null;
-  let swTried = false;
-  function ensureSw() {
-    if (swTried) return Promise.resolve(swReg);
-    swTried = true;
-    if (!('serviceWorker' in navigator)) return Promise.resolve(null);
-    return navigator.serviceWorker.register('/sw.js').then(function (reg) {
-      swReg = reg;
-      return reg;
-    }).catch(function () { return null; });
-  }
-  if ('serviceWorker' in navigator) {
-    try {
-      navigator.serviceWorker.addEventListener('message', function (ev) {
-        const m = ev && ev.data;
-        if (m && m.type === 'notify-click' && m.data) handleClick(m.data);
-      });
-    } catch (e) { /* ignore */ }
-  }
-
-  // ---------------- کلیک روی اعلان ----------------
-  function handleClick(d) {
-    d = d || {};
-    try { window.focus(); } catch (e) { /* ignore */ }
-    try {
-      if (d.dmId && MR.app && MR.app.openDm) {
-        Promise.resolve(MR.app.openDm(d.dmId)).then(function () {
-          if (d.messageId) setTimeout(function () { try { actions['pm-jump']({ dataset: { msgId: d.messageId } }); } catch (e) { /* ignore */ } }, 450);
-        }).catch(function () { /* ignore */ });
-      } else if (d.groupId && d.channelId && MR.app && MR.app.navigate) {
-        Promise.resolve(MR.app.navigate(d.groupId, d.channelId)).then(function () {
-          if (d.messageId) setTimeout(function () { try { actions['jump-message']({ dataset: { msgId: d.messageId } }); } catch (e) { /* ignore */ } }, 450);
-        }).catch(function () { /* ignore */ });
-      }
-    } catch (e) { /* ignore */ }
-  }
-
-  // ---------------- اعلان داخل سایت ----------------
-  function siteRoot() {
-    let r = document.getElementById('siteNotifyRoot');
-    if (!r) {
-      r = document.createElement('div');
-      r.id = 'siteNotifyRoot';
-      r.className = 'site-notify-root';
-      r.setAttribute('aria-live', 'polite');
-      document.body.appendChild(r);
-    }
-    return r;
-  }
-
-  function showSite(emoji, title, body, data) {
-    try {
-      const root = siteRoot();
-      while (root.children.length >= 3) root.removeChild(root.firstChild);
-      const el = document.createElement('div');
-      el.className = 'site-notify';
-      el.setAttribute('role', 'status');
-      el.innerHTML =
-        '<span class="site-notify-ico">' + U.esc(emoji || '💬') + '</span>' +
-        '<span class="site-notify-main"><span class="site-notify-title">' + U.esc(title) + '</span>' +
-        '<span class="site-notify-body">' + U.esc(body || '') + '</span></span>' +
-        '<button type="button" class="site-notify-x" aria-label="بستن">' + icon('x', 14) + '</button>';
-      let closed = false;
-      function close() {
-        if (closed) return;
-        closed = true;
-        el.classList.add('out');
-        setTimeout(function () { try { el.remove(); } catch (e) { /* ignore */ } }, 260);
-      }
-      el.addEventListener('click', function (ev) {
-        if (ev.target && ev.target.closest && ev.target.closest('.site-notify-x')) { close(); return; }
-        close();
-        handleClick(data);
-      });
-      root.appendChild(el);
-      setTimeout(close, 6500);
-    } catch (e) { /* ignore */ }
-  }
-
-  // ---------------- اعلان دستگاه ----------------
-  function showDevice(title, body, data, tag) {
-    if (!deviceReady()) return;
+  function show(title, body, data, tag) {
+    if (!isOn()) return;
     try {
       const url = iconUrl();
-      const opts = { body: body || '', tag: tag, data: data || {}, icon: url, badge: url };
-      if (swReg && typeof swReg.showNotification === 'function') {
-        swReg.showNotification(title, opts).catch(function () { showDeviceNative(title, opts); });
-        return;
-      }
-      showDeviceNative(title, opts);
-    } catch (e) { /* ignore */ }
-  }
-  function showDeviceNative(title, opts) {
-    try {
-      const n = new Notification(title, opts);
+      const n = new Notification(title, { body: body || '', tag: tag, data: data || {}, icon: url, badge: url });
       n.onclick = function () {
-        handleClick(opts.data || {});
+        try { window.focus(); } catch (e) { /* ignore */ }
+        const d = data || {};
+        try {
+          if (d.dmId && MR.app && MR.app.openDm) {
+            Promise.resolve(MR.app.openDm(d.dmId)).then(function () {
+              if (d.messageId) setTimeout(function () { try { actions['pm-jump']({ dataset: { msgId: d.messageId } }); } catch (e) { /* ignore */ } }, 450);
+            }).catch(function () { /* ignore */ });
+          } else if (d.groupId && d.channelId && MR.app && MR.app.navigate) {
+            Promise.resolve(MR.app.navigate(d.groupId, d.channelId)).then(function () {
+              if (d.messageId) setTimeout(function () { try { actions['jump-message']({ dataset: { msgId: d.messageId } }); } catch (e) { /* ignore */ } }, 450);
+            }).catch(function () { /* ignore */ });
+          }
+        } catch (e) { /* ignore */ }
         try { n.close(); } catch (e) { /* ignore */ }
       };
     } catch (e) { /* ignore */ }
   }
 
-  function notify(emoji, title, body, data, tag, deviceOk) {
-    if (!ST.enabled) return;
-    showSite(emoji, title, body, data);
-    if (deviceOk) {
-      ensureSw().then(function () { showDevice(title, body, data, tag); });
-    }
-  }
-
   // اعلان پیام‌های تازه و منشن‌ها
   events.on('db:remote', function (ev) {
-    if (!ev || !ST.enabled) return;
+    if (!ev || !isOn()) return;
     const me = db.currentUser();
     if (!me) return;
     const appState = MR.app && MR.app.state;
@@ -177,19 +89,17 @@
       if (!g || !g.members[me.id]) return;
       if (isChannelMuted(ev.channelId) || isGroupMuted(gid)) return;
       const viewing = !document.hidden && appState && appState.view === 'group' && appState.groupId === gid && appState.channelKey === ev.channelId;
-      const mention = mentionsMe(m.content, me);
-      // منشن حتی وقتی همان کانال را می‌بینی هم اعلان می‌دهد
-      if (viewing && !mention) return;
+      if (viewing) return;
       const ch = g.channels[ev.channelId];
       const author = db.getUser(m.authorId);
       const authorName = author ? author.displayName : 'یک عضو';
+      const mention = mentionsMe(m.content, me);
       const text = U.excerpt(m.content || (m.attachment ? 'تصویر' : 'پیام تازه'), 140);
       const title = mention
         ? '🔔 ' + authorName + ' تو را منشن کرد — ' + g.name
         : authorName + ' — ' + g.name;
       const body = '#' + (ch ? ch.name : 'کانال') + ': ' + text;
-      const data = { groupId: gid, channelId: ev.channelId, messageId: m.id };
-      notify(mention ? '🔔' : '💬', title, body, data, 'msg-' + ev.channelId, document.hidden || !viewing);
+      show(title, body, { groupId: gid, channelId: ev.channelId, messageId: m.id }, 'msg-' + ev.channelId);
       return;
     }
 
@@ -202,15 +112,15 @@
       const author = db.getUser(m.authorId);
       const authorName = author ? author.displayName : 'پیام مستقیم';
       const text = U.excerpt(m.content || (m.attachment ? 'تصویر' : 'پیام تازه'), 140);
-      notify('✉️', authorName + ' — پیام خصوصی', text, { dmId: ev.dmId, messageId: m.id }, 'dm-' + ev.dmId, document.hidden || !viewing);
+      show(authorName + ' — پیام خصوصی', text, { dmId: ev.dmId, messageId: m.id }, 'dm-' + ev.dmId);
     }
   });
 
   function refreshUI() {
-    const on = ST.enabled;
-    const title = on
-      ? (deviceReady() ? 'اعلان‌ها روشن است — برای خاموش کردن بزن' : 'اعلان‌های داخل سایت روشن است — برای اعلان دستگاه روی زنگ بزن')
-      : 'روشن کردن اعلان پیام‌ها و منشن‌ها';
+    const on = isOn();
+    const title = !supported()
+      ? 'اعلان مرورگر در این مرورگر پشتیبانی نمی‌شود'
+      : (on ? 'اعلان‌ها روشن است — برای خاموش کردن بزن' : 'روشن کردن اعلان پیام‌ها و منشن‌ها');
     document.querySelectorAll('[data-notify-btn]').forEach(function (b) {
       b.classList.toggle('active', on);
       b.title = title;
@@ -234,32 +144,32 @@
   }
 
   async function toggleNotify() {
-    if (ST.enabled) {
-      ST.enabled = false;
+    if (!supported()) { U.toast('این مرورگر اعلان مرورگر را پشتیبانی نمی‌کند.', 'info'); return; }
+    if (Notification.permission === 'granted') {
+      ST.enabled = !ST.enabled;
       save();
       refreshUI();
-      U.toast('اعلان‌ها خاموش شد.', 'info');
+      U.toast(ST.enabled ? 'اعلان‌ها روشن شد.' : 'اعلان‌ها خاموش شد.', 'info');
       return;
     }
-    // روشن کردن: اگر اجازهٔ اعلان مرورگر داده نشده باشد درخواست می‌دهیم
-    if (supported() && Notification.permission === 'default') {
-      try { await Notification.requestPermission(); } catch (e) { /* ignore */ }
+    if (Notification.permission === 'denied') {
+      U.toast('اعلان در تنظیمات مرورگر مسدود شده؛ برای این سایت اجازهٔ اعلان را فعال کن.', 'info');
+      return;
     }
-    const granted = deviceReady();
-    ST.enabled = true;
-    save();
-    refreshUI();
-    if (granted) {
-      ensureSw().then(function () {
-        showDevice('اعلان‌های هم‌آهنگ روشن شد 🎧', 'از این به بعد پیام‌ها و منشن‌های تازه را خبر می‌دهیم.', null, 'notify-on');
-      });
-      U.toast('اعلان‌ها روشن شد؛ پیام‌ها و منشن‌های تازه را هم در سایت و هم روی دستگاه خبر می‌دهد.', 'success');
-    } else if (!supported()) {
-      U.toast('اعلان‌های داخل سایت روشن شد. مرورگر تو اعلان دستگاه را پشتیبانی نمی‌کند (در آیفون بعد از «افزودن به صفحهٔ اصلی» فعال می‌شود).', 'info');
-    } else {
-      U.toast('اعلان‌های داخل سایت روشن شد؛ اجازهٔ اعلان مرورگر داده نشد، پس فعلاً فقط داخل سایت خبر می‌دهد.', 'info');
+    try {
+      const p = await Notification.requestPermission();
+      if (p === 'granted') {
+        ST.enabled = true;
+        save();
+        refreshUI();
+        U.toast('اعلان‌ها روشن شد؛ پیام‌ها و منشن‌های تازه را خبر می‌دهد.', 'success');
+        show('اعلان‌های هم‌آهنگ روشن شد 🎧', 'از این به بعد پیام‌ها و منشن‌های تازه را خبر می‌دهیم.', null, 'notify-on');
+      } else {
+        U.toast('اجازهٔ اعلان داده نشد.', 'info');
+      }
+    } catch (e) {
+      U.toast('درخواست اجازهٔ اعلان ممکن نشد.', 'error');
     }
-    showSite('🔔', 'اعلان‌ها روشن شد', 'پیام‌ها و منشن‌های تازه را این‌جا خبر می‌دهیم.', null);
   }
 
   function toggleChannelMute(channelId) {
@@ -286,8 +196,6 @@
   actions['toggle-notify'] = function () { return toggleNotify(); };
   actions['toggle-channel-mute'] = function (el) { toggleChannelMute(el.dataset.channelId); };
   actions['toggle-dm-mute'] = function (el) { toggleDmMute(el.dataset.dmId); };
-
-  if (deviceReady()) ensureSw();
 
   MR.notify = {
     supported: supported,

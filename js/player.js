@@ -165,26 +165,12 @@
     }
   }
 
-  function resumeBoostCtx() {
-    try {
-      if (boostCtx && boostCtx.state === 'suspended') {
-        const pr = boostCtx.resume();
-        if (pr && pr.catch) pr.catch(function () { /* ignore */ });
-      }
-    } catch (e) { /* ignore */ }
-  }
-  document.addEventListener('pointerdown', resumeBoostCtx, { passive: true });
-  document.addEventListener('touchstart', resumeBoostCtx, { passive: true });
-  // اگر تقویت صدا از قبل روشن مانده باشد، گراف صدا از همان ابتدا ساخته می‌شود تا واقعاً اعمال شود
-  try { if (state.boost) ensureBoostGraph(); } catch (e) { /* ignore */ }
-
   function applyVolume() {
     try {
       if (boostGainNode) {
         audio.muted = false;
         audio.volume = 1;
         boostGainNode.gain.value = state.muted ? 0 : U.clamp(state.volume, 0, 1) * (state.boost ? 1.8 : 1);
-        if (state.boost) resumeBoostCtx();
       } else {
         audio.muted = state.muted;
         audio.volume = U.clamp(state.volume * (state.boost ? 1.8 : 1), 0, 1);
@@ -196,7 +182,7 @@
   function toggleBoost() {
     if (!state.boost) {
       if (!ensureBoostGraph()) { U.toast('تقویت صدا در این مرورگر پشتیبانی نمی‌شود.', 'info'); return; }
-      resumeBoostCtx();
+      try { if (boostCtx && boostCtx.state === 'suspended') boostCtx.resume(); } catch (e) { /* ignore */ }
     }
     state.boost = !state.boost;
     savePrefs();
@@ -213,19 +199,9 @@
   }
 
   function resolveUrl(track) {
-    if (track.url) return Promise.resolve(proxiedUrl(track.url));
+    if (track.url) return Promise.resolve(track.url);
     if (track.blobKey) return MR.media.getAudioUrl(track.blobKey).catch(function () { throw new Error('فایل صوتی آپلودشده پیدا نشد.'); });
     return Promise.reject(new Error('منبع صوتی این آهنگ در دسترس نیست.'));
-  }
-
-  // لینک‌های بیرونی از مسیر خود سرور پخش می‌شوند تا همسان‌مبدأ باشند و Sound Boost (WebAudio) روی همه کار کند
-  function proxiedUrl(url) {
-    try {
-      const abs = new URL(url, location.href);
-      if (abs.protocol !== 'http:' && abs.protocol !== 'https:') return url;
-      if (abs.origin === location.origin) return url;
-      return '/api/audio-stream?url=' + encodeURIComponent(abs.href);
-    } catch (e) { return url; }
   }
 
   function waitMetadata(timeout) {
@@ -274,8 +250,6 @@
     }
     if (token !== loadToken) return false;
     try {
-      if (state.boost && !boostGainNode) ensureBoostGraph();
-      if (state.boost) resumeBoostCtx();
       audio.src = url;
       audio.load();
       audio.playbackRate = state.connection ? 1 : state.rate;

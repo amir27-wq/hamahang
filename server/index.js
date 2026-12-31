@@ -322,45 +322,6 @@ api.post('/stages/:sid/controller', h((req) => ({
 
 api.get('/health', h(() => ({ ok: true, time: Date.now() })));
 
-// پخش لینک‌های صوتی بیرونی از طریق خود سرور تا Sound Boost (WebAudio) روی همهٔ لینک‌ها کار کند
-api.get('/audio-stream', async (req, res) => {
-  let target;
-  try { target = new URL(String(req.query.url || '')); } catch (e) { res.status(400).send('bad url'); return; }
-  if (target.protocol !== 'http:' && target.protocol !== 'https:') { res.status(400).send('bad url'); return; }
-  const ac = new AbortController();
-  res.on('close', () => { if (!res.writableEnded) { try { ac.abort(); } catch (e) { /* ignore */ } } });
-  try {
-    const headers = {
-      'user-agent': 'Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.0 Mobile/15E148 Safari/604.1',
-      'accept': '*/*'
-    };
-    if (req.headers.range) headers.range = req.headers.range;
-    const upstream = await fetch(target.toString(), { method: 'GET', headers, redirect: 'follow', signal: ac.signal });
-    if (!upstream.ok && upstream.status !== 206) { res.status(upstream.status === 404 ? 404 : 502).end(); return; }
-    const ct = upstream.headers.get('content-type') || 'audio/mpeg';
-    res.setHeader('Content-Type', /audio|mpeg|mp4|ogg|webm|octet-stream/i.test(ct) ? ct : 'audio/mpeg');
-    res.setHeader('Accept-Ranges', 'bytes');
-    res.setHeader('Cache-Control', 'private, max-age=1800');
-    const cr = upstream.headers.get('content-range');
-    if (cr) res.setHeader('Content-Range', cr);
-    const cl = upstream.headers.get('content-length');
-    if (cl) res.setHeader('Content-Length', cl);
-    res.status(upstream.status === 206 ? 206 : 200);
-    const reader = upstream.body.getReader();
-    while (true) {
-      const r = await reader.read();
-      if (r.done) break;
-      if (ac.signal.aborted) { try { reader.cancel(); } catch (e) { /* ignore */ } break; }
-      const ok = res.write(Buffer.from(r.value));
-      if (!ok) await new Promise(function (resolve) { res.once('drain', resolve); });
-    }
-    try { res.end(); } catch (e) { /* ignore */ }
-  } catch (e) {
-    if (!res.headersSent) res.status(502).end();
-    else { try { res.end(); } catch (err) { /* ignore */ } }
-  }
-});
-
 api.post('/upload', (req, res, next) => {
   express.raw({ type: () => true, limit: '30mb' })(req, res, (e) => {
     if (e) { res.status(413).json({ error: 'حجم فایل بیشتر از حد مجاز است.' }); return; }
@@ -381,30 +342,6 @@ api.post('/upload', (req, res, next) => {
 // public endpoints (registered before the authenticated /api router)
 // ---------------------------------------------------------------------------
 app.get('/api/health', (req, res) => res.json({ ok: true, time: Date.now() }));
-
-// Service worker برای اعلان‌های مرورگر (کلیک روی اعلان صفحه را فوکوس می‌کند و به پیام می‌رود)
-const SW_SOURCE = [
-  "self.addEventListener('install', function () { self.skipWaiting(); });",
-  "self.addEventListener('activate', function (e) { e.waitUntil(self.clients.claim()); });",
-  "self.addEventListener('notificationclick', function (e) {",
-  "  try { e.notification.close(); } catch (err) {}",
-  "  var data = (e.notification && e.notification.data) || {};",
-  "  e.waitUntil(self.clients.matchAll({ type: 'window', includeUncontrolled: true }).then(function (list) {",
-  "    for (var i = 0; i < list.length; i++) {",
-  "      var c = list[i];",
-  "      try { c.postMessage({ type: 'notify-click', data: data }); } catch (err) {}",
-  "      if (c && typeof c.focus === 'function') return c.focus();",
-  "    }",
-  "    if (self.clients.openWindow) return self.clients.openWindow('/');",
-  "  }));",
-  "});"
-].join('\n');
-app.get('/sw.js', (req, res) => {
-  res.setHeader('Content-Type', 'application/javascript; charset=utf-8');
-  res.setHeader('Cache-Control', 'no-cache');
-  res.setHeader('Service-Worker-Allowed', '/');
-  res.send(SW_SOURCE);
-});
 
 // source zip (the whole project, for download)
 app.get('/api/source.zip', (req, res) => {
