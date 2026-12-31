@@ -93,7 +93,7 @@
     localPeerQuality: {},
     lastCount: 0,
     needsTapNotified: false,
-    timers: { hb: 0, tick: 0, speak: 0 },
+    timers: { hb: 0, tick: 0, speak: 0, relay: 0 },
     screenSupported: !!(navigator.mediaDevices && navigator.mediaDevices.getDisplayMedia),
     webrtcSupported: !!window.RTCPeerConnection,
     speakerSupported: !!(window.HTMLMediaElement && typeof HTMLMediaElement.prototype.setSinkId === 'function')
@@ -718,7 +718,7 @@
         }
         try {
           const stats = await peer.pc.getStats();
-          let rtt = null, loss = 0;
+          let rtt = null, loss = 0, audioIn = 0, audioOut = 0;
           stats.forEach(function (r) {
             if (r.type === 'candidate-pair' && r.state === 'succeeded' && r.nominated) {
               if (typeof r.currentRoundTripTime === 'number') rtt = r.currentRoundTripTime;
@@ -726,8 +726,23 @@
             if (r.type === 'inbound-rtp' && (r.kind === 'audio' || r.mediaType === 'audio')) {
               const recv = r.packetsReceived || 0, lost = r.packetsLost || 0;
               if (recv + lost > 20) loss = Math.max(loss, lost / (recv + lost));
+              audioIn = Math.max(audioIn, r.bytesReceived || 0);
+            }
+            if (r.type === 'outbound-rtp' && (r.kind === 'audio' || r.mediaType === 'audio')) {
+              audioOut = Math.max(audioOut, r.bytesSent || 0);
             }
           });
+          // اگر اتصال مستقیم «وصل» است ولی بسته‌های صوتی رد و بدل نمی‌شوند، صدا روی رله می‌رود
+          const nowQ = Date.now();
+          if (!peer.mediaProbe) peer.mediaProbe = { in: 0, out: 0, inAt: nowQ, outAt: nowQ };
+          const mp = peer.mediaProbe;
+          if (audioIn > mp.in) { mp.in = audioIn; mp.inAt = nowQ; }
+          if (audioOut > mp.out) { mp.out = audioOut; mp.outAt = nowQ; }
+          if (cs === 'connected' && !ST.relayPeers[uid]) {
+            const rp = participantById(uid);
+            if (rp && rp.mic && nowQ - mp.inAt > 5500) enableRelayFor(uid);
+            else if (ST.micOn && nowQ - mp.outAt > 5500) enableRelayFor(uid);
+          }
           ST.localPeerQuality[uid] = classifyQuality(rtt, loss);
           if (rtt != null) { sumRtt += rtt; nRtt++; }
           maxLoss = Math.max(maxLoss, loss);
@@ -1647,6 +1662,20 @@
       send({ t: 'meet:heartbeat' });
     }, 2000);
     ST.timers.tick = setInterval(tick, 1000);
+    // بررسی سریع: اگر اتصال مستقیم در ~۱.۵ ثانیه برقرار نشد، صدا فوراً روی رله می‌رود
+    ST.timers.relay = setInterval(function () {
+      if (!ST.joined || !ST.room) return;
+      const now = Date.now();
+      if (ST.micOn && Object.keys(ST.relayPeers).length) ensureRelayCapture();
+      (ST.room.participants || []).forEach(function (p) {
+        const uid = p.userId;
+        if (!uid || uid === ST.selfId || ST.relayPeers[uid]) return;
+        const peer = ST.peers[uid];
+        if (!peer || !peer.pc) return;
+        if (peer.pc.connectionState === 'connected') return;
+        if (now - (peer.createdAt || now) > 1800) enableRelayFor(uid);
+      });
+    }, 600);
     ST.timers.speak = setInterval(function () {
       if (!ST.joined) return;
       if (isGaming() && document.hidden) return;
@@ -1656,9 +1685,11 @@
   function stopTimers() {
     clearInterval(ST.timers.hb);
     clearInterval(ST.timers.tick);
+    clearInterval(ST.timers.relay);
     clearInterval(ST.timers.speak);
     ST.timers.hb = 0;
     ST.timers.tick = 0;
+    ST.timers.relay = 0;
     ST.timers.speak = 0;
   }
   function tick() {
