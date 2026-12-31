@@ -672,7 +672,7 @@
         if (!wsOpen()) return;
         pingN++;
         if (MR.gaming && MR.gaming.on && (pingN % 3) !== 0) return;
-        wsSend({ t: 'ping' });
+        wsSend({ t: 'ping', ts: Date.now() });
       }, 20000);
     }
   }
@@ -764,6 +764,10 @@
   function handleSocket(m) {
     if (!m || !m.t) return;
     if (m.t.indexOf('meet:') === 0 || m.t === 'rtc:signal') { events.emit(m.t, m); return; }
+    if (m.t === 'pong') {
+      if (m.ts) state.wsRtt = Math.max(0, Date.now() - m.ts);
+      return;
+    }
     if (m.t === 'presence') {
       state.presence = { users: m.users || {}, stages: m.stages || {} };
       events.emit('presence');
@@ -878,6 +882,7 @@
     getFavs: getFavs, toggleFav: toggleFav,
     getLive: getLive, setLive: setLive, claimLive: claimLive, setLiveController: setLiveController, endLive: endLive, activeLives: activeLives,
     wsSend: wsSend, isSocketOpen: wsOpen, sendBus: sendBus, makeInviteCode: makeInviteCode, uploadFile: uploadFile,
-    trimForGaming: trimForGaming
+    trimForGaming: trimForGaming,
+    getWsRtt: function () { return state.wsRtt || 0; }
   };
 })();

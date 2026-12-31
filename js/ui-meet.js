@@ -5,6 +5,7 @@
   const icon = MR.icon;
 
   const CHAT_TTL = 5 * 60 * 1000;
+  const AUDIO_PREF_KEY = 'hamahang_meet_audio_v1';
 
   const ST = {
     joined: false,
@@ -19,6 +20,10 @@
     micGain: 1,
     micBoost: false,
     denoise: true,
+    denoiseLevel: 60,
+    enhance: false,
+    micDeviceId: '',
+    speakerDeviceId: '',
     micPipeline: null,
     rawMic: null,
     camTrack: null,
@@ -36,20 +41,51 @@
     rejoining: false,
     dropTimer: 0,
     speakingAt: 0,
+    quality: 'good',
+    lastSentQuality: '',
+    localPeerQuality: {},
+    lastCount: 0,
+    needsTapNotified: false,
     timers: { hb: 0, tick: 0, speak: 0 },
     screenSupported: !!(navigator.mediaDevices && navigator.mediaDevices.getDisplayMedia),
-    webrtcSupported: !!window.RTCPeerConnection
+    webrtcSupported: !!window.RTCPeerConnection,
+    speakerSupported: !!(window.HTMLMediaElement && typeof HTMLMediaElement.prototype.setSinkId === 'function')
   };
 
   let sinkEl = null;
-  let escAttrTop = null;
+
+  function loadAudioPrefs() {
+    try {
+      const p = JSON.parse(localStorage.getItem(AUDIO_PREF_KEY) || '{}') || {};
+      if (typeof p.micGain === 'number') ST.micGain = Math.max(0, Math.min(2.5, p.micGain));
+      if (typeof p.micBoost === 'boolean') ST.micBoost = p.micBoost;
+      if (typeof p.denoiseLevel === 'number') ST.denoiseLevel = Math.max(0, Math.min(100, p.denoiseLevel));
+      else if (typeof p.denoise === 'boolean' && !p.denoise) ST.denoiseLevel = 0;
+      if (typeof p.enhance === 'boolean') ST.enhance = p.enhance;
+      if (typeof p.micDeviceId === 'string') ST.micDeviceId = p.micDeviceId;
+      if (typeof p.speakerDeviceId === 'string') ST.speakerDeviceId = p.speakerDeviceId;
+    } catch (e) { /* ignore */ }
+  }
+  function saveAudioPrefs() {
+    try {
+      localStorage.setItem(AUDIO_PREF_KEY, JSON.stringify({
+        micGain: ST.micGain, micBoost: ST.micBoost, denoiseLevel: ST.denoiseLevel,
+        enhance: ST.enhance, micDeviceId: ST.micDeviceId, speakerDeviceId: ST.speakerDeviceId
+      }));
+    } catch (e) { /* ignore */ }
+  }
+  loadAudioPrefs();
 
   function send(obj) { try { return db.wsSend(obj); } catch (e) { return false; } }
   function currentView() { return MR.app && MR.app.state ? MR.app.state.view : null; }
   function isGaming() { return !!(MR.gaming && MR.gaming.on); }
+  function denoiseActive() { return ST.denoiseLevel > 0; }
+  function gateThreshold() { return 0.006 + (ST.denoiseLevel / 100) * 0.034; }
+  function hpFreq() { return 40 + (ST.denoiseLevel / 100) * 130; }
+  function lpFreq() { return 9000 - (ST.denoiseLevel / 100) * 3000; }
 
   // =========================================================================
-  // audio helpers (unlock + persistent hidden audio sink)
+  // audio helpers (unlock + persistent sink + speaker output)
   // =========================================================================
   function audioSink() {
     if (!sinkEl) {
@@ -79,19 +115,21 @@
     return ctx;
   }
 
-  function unlockAudio() {
-    const ctx = ensureMeetAudioSync();
-    if (ctx && ctx.state === 'suspended') {
-      try { const p = ctx.resume(); if (p && p.catch) p.catch(function () {}); } catch (e) { /* ignore */ }
-    }
-    retryPlayMedia();
-    attachAllAnalysers();
+  function notifyNeedsTap() {
+    if (ST.needsTapNotified) return;
+    ST.needsTapNotified = true;
+    U.toast('برای پخش صدای جلسه یک بار روی صفحه بزن.', 'info');
   }
 
   function retryPlayMedia() {
     Object.keys(ST.peers).forEach(function (uid) {
       const p = ST.peers[uid];
-      if (p && p.audioEl) { try { const pr = p.audioEl.play(); if (pr && pr.catch) pr.catch(function () {}); } catch (e) { /* ignore */ } }
+      if (p && p.audioEl) {
+        try {
+          const pr = p.audioEl.play();
+          if (pr && pr.catch) pr.catch(function () { notifyNeedsTap(); });
+        } catch (e) { /* ignore */ }
+      }
     });
     try {
       if (ST.localVideoEl && ST.localVideoEl.srcObject) {
@@ -99,6 +137,26 @@
         if (pr && pr.catch) pr.catch(function () {});
       }
     } catch (e) { /* ignore */ }
+  }
+
+  function afterAudioUnlocked() {
+    if (!ST.joined) return;
+    ensurePipelineTrack();
+    attachAllAnalysers();
+    Object.keys(ST.peers).forEach(function (uid) { routePeerAudio(ST.peers[uid]); });
+    retryPlayMedia();
+  }
+
+  function unlockAudio() {
+    const ctx = ensureMeetAudioSync();
+    if (ctx && ctx.state === 'suspended') {
+      try {
+        const p = ctx.resume();
+        if (p && p.then) p.then(afterAudioUnlocked).catch(function () {});
+      } catch (e) { /* ignore */ }
+    }
+    afterAudioUnlocked();
+    setTimeout(afterAudioUnlocked, 350);
   }
 
   document.addEventListener('pointerdown', function () { if (ST.joined) unlockAudio(); }, { passive: true });
@@ -110,6 +168,21 @@
     attachAllAnalysers();
     retryPlayMedia();
   });
+
+  function applySpeakerToAll() {
+    const id = ST.speakerDeviceId || '';
+    const els = [];
+    Object.keys(ST.peers).forEach(function (uid) {
+      const p = ST.peers[uid];
+      if (p && p.audioEl) els.push(p.audioEl);
+    });
+    try { const mus = MR.player && MR.player._audio; if (mus) els.push(mus); } catch (e) { /* ignore */ }
+    els.forEach(function (el) {
+      if (el && typeof el.setSinkId === 'function') {
+        try { const pr = el.setSinkId(id); if (pr && pr.catch) pr.catch(function () {}); } catch (e) { /* ignore */ }
+      }
+    });
+  }
 
   // =========================================================================
   // state helpers
@@ -125,6 +198,7 @@
     if (!ST.peerPrefs[uid]) ST.peerPrefs[uid] = { volume: 1, muted: false };
     return ST.peerPrefs[uid];
   }
+  function qLabel(q) { return q === 'poor' ? 'ضعیف' : (q === 'fair' ? 'متوسط' : 'خوب'); }
 
   // =========================================================================
   // rendering
@@ -139,13 +213,14 @@
       const active = document.activeElement;
       const chatFocused = !!(active && active.id === 'meetChatInput');
       if (chatFocused) ST.draft = active.value;
-      const dragging = !!(active && active.dataset && active.dataset.meetVol);
+      const dragging = !!(active && active.matches && active.matches('input[type="range"]'));
       if (dragging) return;
       renderView();
       if (chatFocused) {
         const inp = document.getElementById('meetChatInput');
         if (inp) { inp.focus(); inp.value = ST.draft || ''; }
       }
+      if (MR.mediacontrol && MR.mediacontrol.refresh) MR.mediacontrol.refresh();
     });
   }
 
@@ -210,12 +285,14 @@
     const avUser = { id: p.userId, displayName: p.name, color: p.color, avatarEmoji: p.avatar };
     const micOff = !p.mic;
     const waiting = !p.micAllowed && ST.room.micMode === 'approval' && !isSelf && !p.host;
+    const q = p.quality || 'good';
     let icos = '';
     icos += '<span class="meet-tile-ico ' + (micOff ? 'off' : '') + '" title="' + (micOff ? 'میکروفون بسته' : 'میکروفون باز') + '">' + icon(micOff ? 'micOff' : 'mic', 14) + '</span>';
     if (p.hand) icos += '<span class="meet-tile-ico hand" title="دست بالا">✋</span>';
     if (waiting) icos += '<span class="meet-tile-ico wait" title="در انتظار اجازهٔ میزبان">' + icon('lock', 13) + '</span>';
     return '<div class="meet-tile ' + (isSelf ? 'self ' : '') + (p.screen ? 'sharing ' : '') + (hasVideo ? '' : 'no-video') + '" data-user-id="' + U.esc(p.userId) + '">' +
       (p.screen ? '<span class="meet-share-tag">' + (isSelf ? 'در حال اشتراک صفحه' : 'اشتراک صفحه') + '</span>' : '') +
+      '<span class="meet-tile-q ' + q + '" data-q-user="' + U.esc(p.userId) + '" title="کیفیت اتصال: ' + qLabel(q) + '"></span>' +
       '<div class="meet-video-slot" data-video-slot="' + U.esc(p.userId) + '" style="position:absolute;inset:0"></div>' +
       (hasVideo ? '' : U.avatarHTML(avUser, 'xl', { cls: 'meet-avatar' })) +
       '<div class="meet-tile-foot"><span class="meet-tile-name">' + U.esc(p.name) + (isSelf ? ' (تو)' : '') + (p.host ? ' 👑' : '') + '</span>' + icos + '</div>' +
@@ -223,7 +300,6 @@
   }
 
   function escAttr(s) { return String(s == null ? '' : s).replace(/\\/g, '\\\\').replace(/"/g, '\\"'); }
-  escAttrTop = escAttr;
 
   function mountVideos() {
     if (!ST.room) return;
@@ -287,7 +363,7 @@
         '<span class="meet-ctl-ico">' + icon('users', 20) + '</span><span class="meet-ctl-label">اعضا</span>' + (reqCount ? '<span class="meet-ctl-badge">' + reqCount + '</span>' : '') + '</button>' +
       '<button type="button" class="meet-ctl ' + (ST.panel === 'chat' && ST.sideOpen ? 'active' : '') + '" data-action="meet-toggle-panel" data-panel="chat" title="گفتگوی متنی">' +
         '<span class="meet-ctl-ico">' + icon('smile', 20) + '</span><span class="meet-ctl-label">گفتگو</span></button>' +
-      '<button type="button" class="meet-ctl" data-action="meet-open-settings" title="تنظیمات جلسه و میکروفون">' +
+      '<button type="button" class="meet-ctl" data-action="meet-open-settings" title="تنظیمات، دستگاه‌ها و اجازه‌های جلسه">' +
         '<span class="meet-ctl-ico">' + icon('settings', 20) + '</span><span class="meet-ctl-label">تنظیمات</span></button>' +
       '<button type="button" class="meet-ctl danger" data-action="meet-leave" title="خروج از جلسه">' +
         '<span class="meet-ctl-ico">' + icon('leave', 20) + '</span><span class="meet-ctl-label">خروج</span></button>';
@@ -299,6 +375,7 @@
     const hostP = p.host || p.userId === ST.room.hostId;
     const waiting = !p.micAllowed && ST.room.micMode === 'approval';
     const requested = !!ST.micRequests[p.userId];
+    const q = p.quality || 'good';
     let controls = '';
     if (isHost() && !isSelf) {
       if (!p.micAllowed || requested) controls += '<button type="button" class="meet-mini-btn grant" data-action="meet-peer-grant" data-user-id="' + U.esc(p.userId) + '" title="دادن اجازهٔ میکروفون">' + icon('check', 12) + ' اجازه</button>';
@@ -308,18 +385,40 @@
     let sub = isSelf ? 'تو' : (p.screen ? 'در حال اشتراک صفحه' : (p.cam ? 'دوربین روشن' : (p.mic ? 'میکروفون باز' : 'میکروفون بسته')));
     if (waiting) sub = requested ? 'درخواست میکروفون داده — منتظر اجازهٔ میزبان' : 'میکروفون فقط با اجازهٔ میزبان';
     if (p.hand) sub += ' • ✋ دست بالا';
+
+    let selfAudio = '';
+    if (isSelf) {
+      const gainPct = Math.round(ST.micGain * 100);
+      const dnPct = Math.round(ST.denoiseLevel);
+      selfAudio =
+        '<div class="meet-self-audio">' +
+          '<div class="meet-audio-line"><span>صدای میکروفون</span>' +
+            '<input type="range" class="range" data-self-mic-gain min="0" max="250" step="5" value="' + gainPct + '" style="--fill:' + Math.round(gainPct / 2.5) + '%" aria-label="صدای میکروفون">' +
+            '<b data-self-gain-val>' + gainPct + '%</b></div>' +
+          '<div class="meet-audio-line"><span>حذف نویز (Denoise)</span>' +
+            '<input type="range" class="range" data-self-denoise min="0" max="100" step="5" value="' + dnPct + '" style="--fill:' + dnPct + '%" aria-label="میزان حذف نویز">' +
+            '<b data-self-denoise-val>' + dnPct + '%</b></div>' +
+          '<div class="meet-self-chips">' +
+            '<button type="button" class="meet-chip-btn ' + (ST.micBoost ? 'on' : '') + '" data-action="meet-toggle-micboost" title="فشرده‌سازی و تقویت صدای میکروفون">' + icon('volume', 13) + ' Voice Boost</button>' +
+            '<button type="button" class="meet-chip-btn ' + (ST.enhance ? 'on' : '') + '" data-action="meet-toggle-enhance" title="بهبود کیفیت و شفافیت صدا">' + icon('sparkles', 13) + ' بهبود کیفیت صدا</button>' +
+          '</div>' +
+        '</div>';
+    }
+
     return '<div class="meet-person">' +
       '<div class="meet-person-head">' + U.avatarHTML({ id: p.userId, displayName: p.name, color: p.color, avatarEmoji: p.avatar }, 'sm') +
         '<span class="meet-person-name">' + U.esc(p.name) + (isSelf ? ' (تو)' : '') + (hostP ? ' <span class="meet-pill live" style="padding:1px 6px;font-size:9px">میزبان</span>' : '') + '</span>' +
+        '<i class="meet-q-dot ' + q + '" data-q-user="' + U.esc(p.userId) + '" title="کیفیت اتصال: ' + qLabel(q) + '"></i>' +
         (p.mic ? '<span style="display:inline-flex;color:#9df2b6">' + icon('mic', 14) + '</span>' : '<span style="display:inline-flex;color:#ff8a80">' + icon('micOff', 14) + '</span>') +
         controls +
       '</div>' +
       '<div class="meet-person-sub">' + sub + '</div>' +
       (!isSelf ? '<div class="meet-person-vol">' +
         '<button type="button" class="meet-mini-btn" data-action="meet-peer-sound" data-user-id="' + U.esc(p.userId) + '" title="' + (pref.muted ? 'پخش صدای این عضو' : 'بی‌صدا کردن این عضو') + '">' + icon(pref.muted ? 'volumeX' : 'volume', 14) + '</button>' +
-        '<input type="range" class="range" data-meet-vol="' + U.esc(p.userId) + '" min="0" max="100" step="5" value="' + Math.round(pref.volume * 100) + '" style="--fill:' + Math.round(pref.volume * 100) + '%" aria-label="صدای ' + U.esc(p.name) + '">' +
+        '<input type="range" class="range" data-meet-vol="' + U.esc(p.userId) + '" min="0" max="200" step="5" value="' + Math.round(pref.volume * 100) + '" style="--fill:' + Math.round(pref.volume * 50) + '%" aria-label="صدای ' + U.esc(p.name) + ' (تا ۲۰۰٪ تقویت)">' +
         '<span class="meet-vol-val" data-meet-vol-val="' + U.esc(p.userId) + '">' + Math.round(pref.volume * 100) + '%</span>' +
       '</div>' : '') +
+      selfAudio +
       '</div>';
   }
 
@@ -343,13 +442,14 @@
     const parts = (room.participants || []).slice().sort(function (a, b) { return (b.host ? 1 : 0) - (a.host ? 1 : 0); });
     const tiles = parts.map(tileHTML).join('');
     const reqCount = isHost() ? Object.keys(ST.micRequests).length : 0;
+    const selfQ = ST.quality || 'good';
     const muteAllBtn = isHost()
       ? '<button type="button" class="btn btn-ghost btn-sm meet-mute-all" data-action="meet-mute-all">' + icon('micOff', 14) + ' قطع صدای همه</button>'
       : '';
     const sideBody = ST.panel === 'chat'
       ? chatPanelHTML()
       : (muteAllBtn +
-        '<div class="meet-note">صدای جلسه و موسیقی گروه با هم پخش می‌شوند و همدیگر را قطع نمی‌کنند. با اسلایدر پایین هر عضو صدای او را کم/زیاد یا بی‌صدا کن.</div>' +
+        '<div class="meet-note">صدای جلسه و موسیقی گروه با هم پخش می‌شوند و همدیگر را قطع نمی‌کنند. صدای هر عضو را جدا (تا ۲۰۰٪) تنظیم کن؛ میکروفون، دینویز و کیفیت صدای خودت را در کارت خودت ببین.</div>' +
         parts.map(personRowHTML).join(''));
     main.innerHTML =
       MR.shell.headerHTML({ icon: 'video', title: 'دیدار', topic: room.title }) +
@@ -360,6 +460,7 @@
             '<button type="button" class="meet-mini-btn" data-action="meet-copy-code" title="کپی کد جلسه">' + icon('copy', 13) + '</button>' +
           '</div>' +
           '<span class="meet-pill live">' + icon('users', 12) + ' ' + parts.length + ' نفر</span>' +
+          '<span class="meet-pill meet-q-pill" title="کیفیت اتصال تو"><i class="meet-q-dot ' + selfQ + '" data-self-q></i> کیفیت اتصال: <b data-self-q-text>' + qLabel(selfQ) + '</b></span>' +
           '<span class="meet-pill optional">' + (room.micMode === 'approval' ? 'میکروفون با اجازهٔ میزبان' : 'میکروفون آزاد برای همه') + '</span>' +
           '<span class="meet-pill optional warn" title="اطلاعات جلسه ۵ دقیقه بعد از پایان یا بی‌فعالیتی خودکار پاک می‌شود">' + icon('clock', 12) + ' پاک‌سازی ۵ دقیقه‌ای</span>' +
         '</div>' +
@@ -378,6 +479,7 @@
     mountVideos();
     wireRoomInputs();
     updateSpeakingUI();
+    updateQualityUI();
   }
 
   function wireRoomInputs() {
@@ -400,18 +502,51 @@
     document.querySelectorAll('[data-meet-vol]').forEach(function (el) {
       const setFill = function () {
         const v = Number(el.value) || 0;
-        el.style.setProperty('--fill', Math.round(Math.min(100, v)) + '%');
+        el.style.setProperty('--fill', Math.round(Math.min(100, v / 2)) + '%');
       };
       setFill();
       el.addEventListener('input', function () {
         const uid = el.dataset.meetVol;
-        const v = Math.max(0, Math.min(1, (Number(el.value) || 0) / 100));
+        const v = Math.max(0, Math.min(2, (Number(el.value) || 0) / 100));
         setPeerVolume(uid, v);
         setFill();
         const val = document.querySelector('[data-meet-vol-val="' + escAttr(uid) + '"]');
         if (val) val.textContent = Math.round(v * 100) + '%';
       });
     });
+    const gainEl = document.querySelector('[data-self-mic-gain]');
+    if (gainEl) {
+      const setGFill = function () { gainEl.style.setProperty('--fill', Math.round((Number(gainEl.value) || 0) / 2.5) + '%'); };
+      setGFill();
+      gainEl.addEventListener('input', function () {
+        ST.micGain = Math.max(0, Math.min(2.5, (Number(gainEl.value) || 0) / 100));
+        const lbl = document.querySelector('[data-self-gain-val]');
+        if (lbl) lbl.textContent = Math.round(ST.micGain * 100) + '%';
+        setGFill();
+        if (ST.micPipeline) {
+          try { ST.micPipeline.gain.gain.value = ST.micGain * (ST.micBoost ? 1.8 : 1); } catch (e) { /* ignore */ }
+        }
+        saveAudioPrefs();
+      });
+    }
+    const dnEl = document.querySelector('[data-self-denoise]');
+    if (dnEl) {
+      const setDFill = function () { dnEl.style.setProperty('--fill', Math.round(Number(dnEl.value) || 0) + '%'); };
+      setDFill();
+      dnEl.addEventListener('input', function () {
+        ST.denoiseLevel = Math.max(0, Math.min(100, Number(dnEl.value) || 0));
+        const lbl = document.querySelector('[data-self-denoise-val]');
+        if (lbl) lbl.textContent = ST.denoiseLevel + '%';
+        setDFill();
+        if (ST.micPipeline) {
+          try {
+            ST.micPipeline.hp.frequency.value = denoiseActive() ? hpFreq() : 20;
+            ST.micPipeline.lp.frequency.value = denoiseActive() ? lpFreq() : 20000;
+          } catch (e) { /* ignore */ }
+        }
+        saveAudioPrefs();
+      });
+    }
   }
 
   // =========================================================================
@@ -433,10 +568,10 @@
     if (!ST.joined) return;
     const now = Date.now();
     let localRms = 0;
-    if (ST.micPipeline && ST.micPipeline.analyser) localRms = rmsOf(ST.micPipeline.analyser);
+    if (ST.micPipeline && ST.micPipeline.an) localRms = rmsOf(ST.micPipeline.an);
     if (ST.micOn && localRms > 0.03) ST.speakingAt = now;
     if (ST.micPipeline && ST.micPipeline.gate) {
-      const target = ST.denoise ? (localRms < 0.016 ? 0.05 : 1) : 1;
+      const target = denoiseActive() ? (localRms < gateThreshold() ? 0.05 : 1) : 1;
       try {
         const g = ST.micPipeline.gate.gain;
         if (ST.audioCtx && typeof g.setTargetAtTime === 'function') g.setTargetAtTime(target, ST.audioCtx.currentTime, 0.05);
@@ -470,6 +605,114 @@
   }
 
   // =========================================================================
+  // connection quality (green / yellow / red) for self and every member
+  // =========================================================================
+  function classifyQuality(rtt, loss) {
+    if ((rtt != null && rtt > 0.45) || loss > 0.08) return 'poor';
+    if ((rtt != null && rtt > 0.2) || loss > 0.03) return 'fair';
+    return 'good';
+  }
+
+  let qRunning = false;
+  async function evaluateQuality() {
+    if (qRunning || !ST.joined) return;
+    qRunning = true;
+    try {
+      const uids = Object.keys(ST.peers);
+      let sumRtt = 0, nRtt = 0, maxLoss = 0, anyPeer = false;
+      for (let i = 0; i < uids.length; i++) {
+        const uid = uids[i];
+        const peer = ST.peers[uid];
+        if (!peer) continue;
+        anyPeer = true;
+        const cs = peer.pc.connectionState;
+        if (cs === 'failed' || cs === 'disconnected') {
+          ST.localPeerQuality[uid] = 'poor';
+          continue;
+        }
+        try {
+          const stats = await peer.pc.getStats();
+          let rtt = null, loss = 0;
+          stats.forEach(function (r) {
+            if (r.type === 'candidate-pair' && r.state === 'succeeded' && r.nominated) {
+              if (typeof r.currentRoundTripTime === 'number') rtt = r.currentRoundTripTime;
+            }
+            if (r.type === 'inbound-rtp' && (r.kind === 'audio' || r.mediaType === 'audio')) {
+              const recv = r.packetsReceived || 0, lost = r.packetsLost || 0;
+              if (recv + lost > 20) loss = Math.max(loss, lost / (recv + lost));
+            }
+          });
+          ST.localPeerQuality[uid] = classifyQuality(rtt, loss);
+          if (rtt != null) { sumRtt += rtt; nRtt++; }
+          maxLoss = Math.max(maxLoss, loss);
+        } catch (e) { /* ignore */ }
+      }
+      let q;
+      if (anyPeer) {
+        q = classifyQuality(nRtt ? sumRtt / nRtt : null, maxLoss);
+      } else {
+        const wsR = db.getWsRtt ? db.getWsRtt() : 0;
+        const open = db.isSocketOpen ? db.isSocketOpen() : true;
+        q = !open ? 'poor' : (wsR > 700 ? 'poor' : (wsR > 250 ? 'fair' : 'good'));
+      }
+      ST.quality = q;
+      if (q !== ST.lastSentQuality) {
+        ST.lastSentQuality = q;
+        send({ t: 'meet:update', quality: q, mic: ST.micOn, cam: ST.camOn, screen: ST.sharing, hand: ST.hand });
+      }
+      updateQualityUI();
+    } finally {
+      qRunning = false;
+    }
+  }
+
+  function updateQualityUI() {
+    const selfQ = ST.quality || 'good';
+    document.querySelectorAll('[data-self-q]').forEach(function (el) {
+      el.className = 'meet-q-dot ' + selfQ;
+      const pill = el.closest('.meet-pill');
+      if (pill) { const b = pill.querySelector('[data-self-q-text]'); if (b) b.textContent = qLabel(selfQ); }
+    });
+    document.querySelectorAll('[data-q-user]').forEach(function (el) {
+      const uid = el.dataset.qUser;
+      const p = participantById(uid);
+      const q = uid === ST.selfId ? selfQ : ((p && p.quality) || 'good');
+      const base = el.classList.contains('meet-tile-q') ? 'meet-tile-q' : 'meet-q-dot';
+      el.className = base + ' ' + q;
+      el.title = 'کیفیت اتصال: ' + qLabel(q);
+    });
+  }
+
+  // =========================================================================
+  // join / leave chime
+  // =========================================================================
+  function playTone(kind) {
+    const ctx = ST.audioCtx;
+    if (!ctx) return;
+    try {
+      if (ctx.state === 'suspended') { ctx.resume().catch(function () {}); }
+      const now = ctx.currentTime;
+      const seq = kind === 'leave' ? [[640, 0], [420, 0.16]] : [[520, 0], [790, 0.16]];
+      seq.forEach(function (pair) {
+        const osc = ctx.createOscillator();
+        const g = ctx.createGain();
+        osc.type = 'sine';
+        osc.frequency.value = pair[0];
+        g.gain.value = 0.0001;
+        osc.connect(g); g.connect(ctx.destination);
+        const t0 = now + pair[1];
+        try {
+          g.gain.setValueAtTime(0.0001, t0);
+          g.gain.exponentialRampToValueAtTime(0.085, t0 + 0.03);
+          g.gain.exponentialRampToValueAtTime(0.0001, t0 + 0.22);
+        } catch (e) { /* ignore */ }
+        osc.start(t0);
+        osc.stop(t0 + 0.26);
+      });
+    } catch (e) { /* ignore */ }
+  }
+
+  // =========================================================================
   // meet room state events
   // =========================================================================
   function onJoined(m) {
@@ -486,19 +729,30 @@
     ST.sideOpen = window.innerWidth > 860;
     ST.draft = '';
     ST.settings.micMode = m.room.micMode;
+    ST.lastCount = (m.room.participants || []).length;
+    ST.lastSentQuality = '';
+    ST.needsTapNotified = false;
     audioSink();
     unlockAudio();
+    playTone('join');
     startTimers();
     send({ t: 'meet:heartbeat' });
     U.toast('وارد جلسهٔ «' + ST.room.title + '» شدی.', 'success');
     if (MR.app && MR.app.refreshChrome) MR.app.refreshChrome();
     scheduleRender();
+    setTimeout(evaluateQuality, 1200);
   }
 
   function onRoom(room) {
     if (!ST.joined || !room || !ST.room || room.id !== ST.room.id) return;
+    const prevCount = ST.lastCount;
     ST.room = room;
     ST.settings.micMode = room.micMode;
+    const count = (room.participants || []).length;
+    if (prevCount && count !== prevCount) {
+      playTone(count > prevCount ? 'join' : 'leave');
+    }
+    ST.lastCount = count;
     const selfP = meParticipant();
     if (!selfP) { leaveRoom({ silent: true }); U.toast('از جلسه خارج شدی.', 'info'); scheduleRender(); return; }
     if (!selfP.micAllowed && ST.micOn) disableMic();
@@ -553,7 +807,8 @@
     const peer = {
       userId: uid, pc: pc, initiator: !!initiator, pendingIce: [],
       audioSender: null, videoSender: null,
-      videoEl: null, audioEl: null, audioSource: null, analyser: null,
+      videoEl: null, audioEl: null,
+      analyserSource: null, analyser: null, gainSource: null, gain: null,
       remoteAudioTrack: null,
       muted: pref.muted, volume: pref.volume, hasVideo: false, speakingAt: 0
     };
@@ -624,24 +879,59 @@
     } catch (e) { /* ignore */ }
   }
 
-  // صدای اعضا از طریق یک عنصر <audio> واقعی پخش می‌شود (پایدار روی همهٔ مرورگرها از جمله iOS)
+  // صدای اعضا از طریق یک عنصر <video> مخفی پخش می‌شود (پایدارترین راه در کروم دسکتاپ و سافاری)
   function setupRemoteAudio(peer, track) {
     peer.remoteAudioTrack = track;
     try {
       if (!peer.audioEl) {
-        const a = document.createElement('audio');
-        a.autoplay = true;
-        a.setAttribute('playsinline', '');
-        a.style.display = 'none';
-        audioSink().appendChild(a);
-        peer.audioEl = a;
+        const v = document.createElement('video');
+        v.autoplay = true;
+        v.playsInline = true;
+        v.setAttribute('playsinline', '');
+        v.muted = false;
+        v.style.cssText = 'position:fixed;width:2px;height:2px;left:-10px;bottom:-10px;opacity:0;pointer-events:none;';
+        audioSink().appendChild(v);
+        peer.audioEl = v;
       }
       peer.audioEl.srcObject = new MediaStream([track]);
-      applyPeerAudio(peer);
-      const pr = peer.audioEl.play();
-      if (pr && pr.catch) pr.catch(function () { /* با اولین لمس کاربر پخش می‌شود */ });
+      if (ST.speakerDeviceId && typeof peer.audioEl.setSinkId === 'function') {
+        try { const p2 = peer.audioEl.setSinkId(ST.speakerDeviceId); if (p2 && p2.catch) p2.catch(function () {}); } catch (e) { /* ignore */ }
+      }
+      routePeerAudio(peer);
     } catch (e) { /* ignore */ }
     attachAnalyser(peer);
+  }
+
+  // مسیر پخش: عادی از عنصر مدیا (بدون محدودیت)، برای تقویت بالای ۱۰۰٪ از گین WebAudio استفاده می‌شود
+  function routePeerAudio(peer) {
+    if (!peer) return;
+    const ctx = ST.audioCtx;
+    const wantGain = !peer.muted && peer.volume > 1;
+    if (wantGain && ctx && ctx.state === 'running' && peer.remoteAudioTrack) {
+      try {
+        if (!peer.gainSource || !peer.gain) {
+          const src = ctx.createMediaStreamSource(new MediaStream([peer.remoteAudioTrack]));
+          const g = ctx.createGain();
+          src.connect(g);
+          g.connect(ctx.destination);
+          peer.gainSource = src;
+          peer.gain = g;
+        }
+        peer.gain.gain.value = peer.muted ? 0 : peer.volume;
+        if (peer.audioEl) { try { peer.audioEl.muted = true; } catch (e) { /* ignore */ } }
+        return;
+      } catch (e) { /* fallthrough */ }
+    }
+    if (peer.gain) { try { peer.gain.gain.value = 0; } catch (e) { /* ignore */ } }
+    if (peer.audioEl) {
+      try {
+        const v = peer.muted ? 0 : Math.max(0, Math.min(1, peer.volume));
+        peer.audioEl.volume = v;
+        peer.audioEl.muted = (v === 0);
+        const pr = peer.audioEl.play();
+        if (pr && pr.catch) pr.catch(function () { notifyNeedsTap(); });
+      } catch (e) { /* ignore */ }
+    }
   }
 
   function attachAnalyser(peer) {
@@ -649,13 +939,13 @@
     const ctx = ST.audioCtx;
     if (!ctx || ctx.state !== 'running') return;
     try {
-      if (peer.audioSource) { try { peer.audioSource.disconnect(); } catch (e) { /* ignore */ } }
+      if (peer.analyserSource) { try { peer.analyserSource.disconnect(); } catch (e) { /* ignore */ } }
       const src = ctx.createMediaStreamSource(new MediaStream([peer.remoteAudioTrack]));
       const an = ctx.createAnalyser();
       an.fftSize = 256;
       an.smoothingTimeConstant = 0.6;
       src.connect(an);
-      peer.audioSource = src;
+      peer.analyserSource = src;
       peer.analyser = an;
     } catch (e) { /* ignore */ }
   }
@@ -664,19 +954,11 @@
     Object.keys(ST.peers).forEach(function (uid) { attachAnalyser(ST.peers[uid]); });
   }
 
-  function applyPeerAudio(peer) {
-    if (!peer) return;
-    const v = peer.muted ? 0 : Math.max(0, Math.min(1, peer.volume));
-    if (peer.audioEl) {
-      try { peer.audioEl.volume = v; peer.audioEl.muted = (v === 0); } catch (e) { /* ignore */ }
-    }
-  }
-
   function setPeerVolume(uid, vol) {
     const pref = peerPref(uid);
-    pref.volume = Math.max(0, Math.min(1, vol));
+    pref.volume = Math.max(0, Math.min(2, vol));
     const peer = ST.peers[uid];
-    if (peer) { peer.volume = pref.volume; applyPeerAudio(peer); }
+    if (peer) { peer.volume = pref.volume; routePeerAudio(peer); }
   }
 
   function flushIce(peer) {
@@ -691,10 +973,13 @@
     const peer = ST.peers[uid];
     if (!peer) return;
     try { peer.pc.onicecandidate = null; peer.pc.ontrack = null; peer.pc.onconnectionstatechange = null; peer.pc.close(); } catch (e) { /* ignore */ }
-    try { if (peer.audioSource) peer.audioSource.disconnect(); } catch (e) { /* ignore */ }
+    try { if (peer.analyserSource) peer.analyserSource.disconnect(); } catch (e) { /* ignore */ }
+    try { if (peer.gainSource) peer.gainSource.disconnect(); } catch (e) { /* ignore */ }
+    try { if (peer.gain) peer.gain.disconnect(); } catch (e) { /* ignore */ }
     try { if (peer.videoEl) { peer.videoEl.srcObject = null; peer.videoEl.remove(); } } catch (e) { /* ignore */ }
     try { if (peer.audioEl) { peer.audioEl.srcObject = null; peer.audioEl.remove(); } } catch (e) { /* ignore */ }
     delete ST.peers[uid];
+    delete ST.localPeerQuality[uid];
     scheduleRender();
   }
 
@@ -740,8 +1025,26 @@
   }
 
   // =========================================================================
-  // local media: mic pipeline (gain / voice boost / denoise + noise gate)
+  // local media: mic pipeline (gain / boost / denoise + gate / enhance / devices)
   // =========================================================================
+  function pickMicTrack() {
+    const p = ST.micPipeline;
+    if (!p) return null;
+    const ctx = ST.audioCtx;
+    if (ctx && ctx.state === 'running' && p.destTrack) return p.destTrack;
+    return p.rawTrack || p.destTrack;
+  }
+
+  function ensurePipelineTrack() {
+    const p = ST.micPipeline;
+    if (!p) return;
+    const next = pickMicTrack();
+    if (next && next !== p.track) {
+      p.track = next;
+      if (ST.micOn) Object.keys(ST.peers).forEach(function (uid) { attachLocalTracks(ST.peers[uid]); });
+    }
+  }
+
   function destroyMicPipeline() {
     if (ST.rawMic) {
       try { ST.rawMic.getTracks().forEach(function (t) { t.stop(); }); } catch (e) { /* ignore */ }
@@ -749,8 +1052,8 @@
     }
     if (ST.micPipeline) {
       const p = ST.micPipeline;
-      try { p.src.disconnect(); p.hp.disconnect(); p.lp.disconnect(); p.gate.disconnect(); p.comp.disconnect(); p.gain.disconnect(); } catch (e) { /* ignore */ }
-      try { p.track.stop(); } catch (e) { /* ignore */ }
+      try { p.src.disconnect(); p.hp.disconnect(); p.lp.disconnect(); p.gate.disconnect(); p.comp.disconnect(); p.presence.disconnect(); p.shelf.disconnect(); p.gain.disconnect(); } catch (e) { /* ignore */ }
+      try { if (p.destTrack) p.destTrack.stop(); } catch (e) { /* ignore */ }
       ST.micPipeline = null;
     }
   }
@@ -758,16 +1061,15 @@
   async function buildMicPipeline() {
     if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) throw new Error('دسترسی به میکروفون ممکن نیست.');
     destroyMicPipeline();
-    const raw = await navigator.mediaDevices.getUserMedia({
-      audio: { echoCancellation: true, noiseSuppression: !!ST.denoise, autoGainControl: false, channelCount: 1 },
-      video: false
-    });
+    const audio = { echoCancellation: true, noiseSuppression: denoiseActive(), autoGainControl: false, channelCount: 1 };
+    if (ST.micDeviceId) audio.deviceId = { ideal: ST.micDeviceId };
+    const raw = await navigator.mediaDevices.getUserMedia({ audio: audio, video: false });
     ST.rawMic = raw;
     await ensureMeetAudio();
     const ctx = ST.audioCtx;
     const src = ctx.createMediaStreamSource(raw);
-    const hp = ctx.createBiquadFilter(); hp.type = 'highpass'; hp.frequency.value = ST.denoise ? 110 : 20; hp.Q.value = 0.7;
-    const lp = ctx.createBiquadFilter(); lp.type = 'lowpass'; lp.frequency.value = ST.denoise ? 7500 : 20000; lp.Q.value = 0.7;
+    const hp = ctx.createBiquadFilter(); hp.type = 'highpass'; hp.frequency.value = denoiseActive() ? hpFreq() : 20; hp.Q.value = 0.7;
+    const lp = ctx.createBiquadFilter(); lp.type = 'lowpass'; lp.frequency.value = denoiseActive() ? lpFreq() : 20000; lp.Q.value = 0.7;
     const gate = ctx.createGain(); gate.gain.value = 1;
     const an = ctx.createAnalyser(); an.fftSize = 256; an.smoothingTimeConstant = 0.6;
     const comp = ctx.createDynamicsCompressor();
@@ -776,22 +1078,28 @@
     comp.ratio.value = ST.micBoost ? 8 : 3;
     comp.attack.value = 0.003;
     comp.release.value = 0.18;
+    const presence = ctx.createBiquadFilter(); presence.type = 'peaking'; presence.frequency.value = 2800; presence.Q.value = 1.1; presence.gain.value = ST.enhance ? 4.5 : 0;
+    const shelf = ctx.createBiquadFilter(); shelf.type = 'highshelf'; shelf.frequency.value = 6200; shelf.gain.value = ST.enhance ? 2.5 : 0;
     const gain = ctx.createGain();
-    gain.gain.value = Math.max(0, ST.micGain) * (ST.micBoost ? 1.8 : 1);
+    gain.gain.value = ST.micGain * (ST.micBoost ? 1.8 : 1);
     const dest = ctx.createMediaStreamDestination();
     src.connect(an);
-    src.connect(hp); hp.connect(lp); lp.connect(gate); gate.connect(comp); comp.connect(gain); gain.connect(dest);
-    ST.micPipeline = { src: src, hp: hp, lp: lp, gate: gate, comp: comp, gain: gain, dest: dest, analyser: an, track: dest.stream.getAudioTracks()[0] };
+    src.connect(hp); hp.connect(lp); lp.connect(gate); gate.connect(comp); comp.connect(presence); presence.connect(shelf); shelf.connect(gain); gain.connect(dest);
+    const rawTrack = raw.getAudioTracks()[0] || null;
+    ST.micPipeline = { src: src, hp: hp, lp: lp, gate: gate, an: an, comp: comp, presence: presence, shelf: shelf, gain: gain, dest: dest, rawTrack: rawTrack, destTrack: dest.stream.getAudioTracks()[0], track: null };
+    ST.micPipeline.track = pickMicTrack();
     return ST.micPipeline;
   }
 
   async function rebuildMic() {
-    if (!ST.micPipeline) return;
+    const wasOn = ST.micOn;
     try {
       await buildMicPipeline();
-      ST.micPipeline.track.enabled = ST.micOn;
+      if (ST.micPipeline && ST.micPipeline.track) ST.micPipeline.track.enabled = wasOn;
       Object.keys(ST.peers).forEach(function (uid) { attachLocalTracks(ST.peers[uid]); });
-    } catch (e) { /* ignore */ }
+    } catch (e) {
+      U.toast('تغییر میکروفون ممکن نشد: ' + ((e && e.message) || ''), 'error');
+    }
   }
 
   async function enableMic() {
@@ -807,11 +1115,13 @@
     try {
       await ensureMeetAudio();
       if (!ST.micPipeline) await buildMicPipeline();
+      ensurePipelineTrack();
       if (ST.micPipeline && ST.micPipeline.track) ST.micPipeline.track.enabled = true;
       ST.micOn = true;
       ST.pendingMicReq = false;
       Object.keys(ST.peers).forEach(function (uid) { attachLocalTracks(ST.peers[uid]); });
       send({ t: 'meet:update', mic: true });
+      attachAllAnalysers();
     } catch (e) {
       ST.micOn = false;
       U.toast('دسترسی به میکروفون ممکن نشد: ' + ((e && e.message) || 'اجازهٔ میکروفون را بده'), 'error');
@@ -888,7 +1198,7 @@
   // =========================================================================
   // timers + join/leave
   // =========================================================================
-  let hbN = 0;
+  let hbN = 0, qTick = 0;
   function startTimers() {
     stopTimers();
     ST.timers.hb = setInterval(function () {
@@ -917,6 +1227,8 @@
       if (currentView() === 'didar') requestRooms();
       return;
     }
+    qTick++;
+    if (qTick % 3 === 0) evaluateQuality();
     if (ST.room && ST.room.chat) {
       const cutoff = Date.now() - CHAT_TTL;
       const before = ST.room.chat.length;
@@ -959,6 +1271,7 @@
     if (!ST.joined) return;
     clearTimeout(ST.dropTimer);
     ST.rejoining = false;
+    try { playTone('leave'); } catch (e) { /* ignore */ }
     try { cleanupMedia(); } catch (e) { /* ignore */ }
     try { send({ t: 'meet:leave' }); } catch (e) { /* ignore */ }
     ST.joined = false;
@@ -969,9 +1282,12 @@
     ST.micRequests = {};
     ST.draft = '';
     ST.speakingAt = 0;
+    ST.lastCount = 0;
+    ST.lastSentQuality = '';
     stopTimers();
     if (!opts.silent) U.toast(opts.disconnected ? 'ارتباط قطع شد؛ از دیدار خارج شدی.' : 'از جلسه خارج شدی.', 'info');
     if (MR.app && MR.app.refreshChrome) MR.app.refreshChrome();
+    if (MR.mediacontrol && MR.mediacontrol.refresh) MR.mediacontrol.refresh();
     if (currentView() === 'didar') scheduleRender();
   }
 
@@ -1007,6 +1323,30 @@
     send({ t: 'meet:update', hand: ST.hand });
     scheduleRender();
   };
+  actions['meet-toggle-micboost'] = function () {
+    ST.micBoost = !ST.micBoost;
+    saveAudioPrefs();
+    if (ST.micPipeline) {
+      try {
+        ST.micPipeline.comp.threshold.value = ST.micBoost ? -32 : -22;
+        ST.micPipeline.comp.ratio.value = ST.micBoost ? 8 : 3;
+        ST.micPipeline.gain.gain.value = ST.micGain * (ST.micBoost ? 1.8 : 1);
+      } catch (e) { /* ignore */ }
+    }
+    scheduleRender();
+  };
+  actions['meet-toggle-enhance'] = function () {
+    ST.enhance = !ST.enhance;
+    saveAudioPrefs();
+    if (ST.micPipeline) {
+      try {
+        ST.micPipeline.presence.gain.value = ST.enhance ? 4.5 : 0;
+        ST.micPipeline.shelf.gain.value = ST.enhance ? 2.5 : 0;
+      } catch (e) { /* ignore */ }
+    }
+    U.toast(ST.enhance ? 'بهبود کیفیت صدا روشن شد؛ صدایت شفاف‌تر می‌شود.' : 'بهبود کیفیت صدا خاموش شد.', 'info');
+    scheduleRender();
+  };
   actions['meet-toggle-panel'] = function (el) {
     if (!ST.joined) return;
     const panel = el.dataset.panel;
@@ -1031,7 +1371,7 @@
     const pref = peerPref(uid);
     pref.muted = !pref.muted;
     const peer = ST.peers[uid];
-    if (peer) { peer.muted = pref.muted; applyPeerAudio(peer); }
+    if (peer) { peer.muted = pref.muted; routePeerAudio(peer); }
     scheduleRender();
   };
   actions['meet-peer-grant'] = function (el) {
@@ -1056,10 +1396,23 @@
     }).then(function (ok) { if (ok) send({ t: 'meet:kick', userId: uid }); });
   };
 
+  async function listDevices() {
+    const out = { mics: [], speakers: [], labels: false };
+    if (!navigator.mediaDevices || !navigator.mediaDevices.enumerateDevices) return out;
+    try {
+      const list = await navigator.mediaDevices.enumerateDevices();
+      let mi = 0, sp = 0;
+      list.forEach(function (d) {
+        if (d.kind === 'audioinput') { mi++; out.mics.push({ id: d.deviceId, label: d.label || ('میکروفون ' + mi) }); if (d.label) out.labels = true; }
+        if (d.kind === 'audiooutput') { sp++; out.speakers.push({ id: d.deviceId, label: d.label || ('اسپیکر ' + sp) }); }
+      });
+    } catch (e) { /* ignore */ }
+    return out;
+  }
+
   actions['meet-open-settings'] = function () {
     if (!ST.joined) return;
     const host = isHost();
-    const gainPct = Math.round(ST.micGain * 100);
     const body =
       (host
         ? '<div class="modal-section-title" style="margin-top:0">' + icon('shield', 13) + ' تنظیمات میزبان</div>' +
@@ -1068,16 +1421,13 @@
             '<label class="choice-card ' + (ST.room.micMode === 'approval' ? 'selected' : '') + '"><input type="radio" name="micMode" value="approval" ' + (ST.room.micMode === 'approval' ? 'checked' : '') + '><span><strong>با اجازهٔ میزبان</strong><small>باز کردن میکروفون اعضا نیاز به تأیید تو دارد.</small></span></label>' +
           '</div></div>'
         : '') +
-      '<div class="modal-section-title"' + (host ? '' : ' style="margin-top:0"') + '>' + icon('mic', 13) + ' تنظیمات میکروفون تو</div>' +
-      '<label class="field"><span>بلندی میکروفون (Mic Gain): <b id="meetGainVal">' + gainPct + '%</b></span>' +
-        '<input type="range" class="range" id="meetGainRange" min="0" max="250" step="5" value="' + gainPct + '" style="--fill:' + Math.round(gainPct / 2.5) + '%"></label>' +
-      '<div class="choice-row" style="margin-bottom:10px">' +
-        '<label class="choice-card ' + (ST.denoise ? 'selected' : '') + '"><input type="checkbox" id="meetDenoise" ' + (ST.denoise ? 'checked' : '') + '><span><strong>Denoise + Noise Gate</strong><small>صداهای خش‌خش و همهمهٔ محیط گرفته می‌شود و وقتی حرف نمی‌زنی میکروفون ساکت می‌ماند.</small></span></label>' +
-        '<label class="choice-card ' + (ST.micBoost ? 'selected' : '') + '"><input type="checkbox" id="meetMicBoost" ' + (ST.micBoost ? 'checked' : '') + '><span><strong>Voice Boost</strong><small>فشرده‌سازی و تقویت صدای میکروفون.</small></span></label>' +
-      '</div>' +
-      '<p class="form-hint" style="margin:0">اطلاعات جلسه (اعضا، پیام‌ها و وضعیت‌ها) در حافظهٔ موقت است و حداکثر ۵ دقیقه بعد از پایان یا بی‌فعالیتی خودکار پاک می‌شود.</p>';
+      '<div class="modal-section-title"' + (host ? '' : ' style="margin-top:0"') + '>' + icon('sliders', 13) + ' دستگاه‌های صدا</div>' +
+      '<label class="field"><span>میکروفون (ورودی صدا)</span><select id="meetMicDevice"><option value="">پیش‌فرض سیستم</option></select></label>' +
+      '<label class="field"><span>اسپیکر (خروجی صدا)</span><select id="meetSpeakerDevice"><option value="">پیش‌فرض سیستم</option></select></label>' +
+      '<div class="form-hint" id="meetDeviceHint" style="margin-top:-4px;line-height:1.9"></div>' +
+      '<p class="form-hint" style="margin:4px 0 0">صدای میکروفون، Voice Boost، میزان حذف نویز (Denoise) و «بهبود کیفیت صدا» برای هر نفر جداگانه است و در کارت خودت در لیست اعضا تنظیم می‌شود. اطلاعات جلسه هم حداکثر ۵ دقیقه بعد از پایان یا بی‌فعالیتی خودکار پاک می‌شود.</p>';
     U.openModal({
-      title: 'تنظیمات دیدار', subtitle: 'میکروفون و اجازه‌های جلسه را تنظیم کن.', size: 'md', body: body,
+      title: 'تنظیمات دیدار', subtitle: 'دستگاه‌های صدا و اجازه‌های جلسه.', size: 'md', body: body,
       footer: '<button type="button" class="btn btn-primary" data-modal-close>باشه</button>',
       onMount: function (el) {
         el.querySelectorAll('input[name="micMode"]').forEach(function (inp) {
@@ -1090,35 +1440,44 @@
             send({ t: 'meet:settings', micMode: inp.value });
           });
         });
-        const gain = el.querySelector('#meetGainRange');
-        if (gain) gain.addEventListener('input', function () {
-          ST.micGain = Math.max(0, Math.min(2.5, (Number(gain.value) || 0) / 100));
-          const lbl = el.querySelector('#meetGainVal');
-          if (lbl) lbl.textContent = Math.round(ST.micGain * 100) + '%';
-          gain.style.setProperty('--fill', Math.round((Number(gain.value) || 0) / 2.5) + '%');
-          if (ST.micPipeline) {
-            try { ST.micPipeline.gain.gain.value = ST.micGain * (ST.micBoost ? 1.8 : 1); } catch (e) { /* ignore */ }
+        const micSel = el.querySelector('#meetMicDevice');
+        const spkSel = el.querySelector('#meetSpeakerDevice');
+        const hint = el.querySelector('#meetDeviceHint');
+        listDevices().then(function (devs) {
+          if (micSel) {
+            micSel.innerHTML = '<option value="">پیش‌فرض سیستم</option>' + devs.mics.map(function (d) {
+              return '<option value="' + U.esc(d.id) + '" ' + (d.id === ST.micDeviceId ? 'selected' : '') + '>' + U.esc(d.label) + '</option>';
+            }).join('');
+          }
+          if (spkSel) {
+            if (!ST.speakerSupported) {
+              spkSel.innerHTML = '<option value="">در این مرورگر پشتیبانی نمی‌شود</option>';
+              spkSel.disabled = true;
+            } else {
+              spkSel.innerHTML = '<option value="">پیش‌فرض سیستم</option>' + devs.speakers.map(function (d) {
+                return '<option value="' + U.esc(d.id) + '" ' + (d.id === ST.speakerDeviceId ? 'selected' : '') + '>' + U.esc(d.label) + '</option>';
+              }).join('');
+            }
+          }
+          if (hint) {
+            hint.textContent = (devs.labels ? '' : 'نام دستگاه‌ها بعد از اجازهٔ میکروفون نمایش داده می‌شود؛ فعلاً با شماره انتخاب کن. ') +
+              (ST.speakerSupported ? '' : 'تغییر اسپیکر در این مرورگر پشتیبانی نمی‌شود (در کروم دسکتاپ فعال است).');
           }
         });
-        const dn = el.querySelector('#meetDenoise');
-        if (dn) dn.addEventListener('change', function () {
-          ST.denoise = !!dn.checked;
-          const card = dn.closest('.choice-card');
-          if (card) card.classList.toggle('selected', ST.denoise);
-          rebuildMic();
-        });
-        const mb = el.querySelector('#meetMicBoost');
-        if (mb) mb.addEventListener('change', function () {
-          ST.micBoost = !!mb.checked;
-          const card = mb.closest('.choice-card');
-          if (card) card.classList.toggle('selected', ST.micBoost);
+        if (micSel) micSel.addEventListener('change', function () {
+          ST.micDeviceId = micSel.value || '';
+          saveAudioPrefs();
           if (ST.micPipeline) {
-            try {
-              ST.micPipeline.comp.threshold.value = ST.micBoost ? -32 : -22;
-              ST.micPipeline.comp.ratio.value = ST.micBoost ? 8 : 3;
-              ST.micPipeline.gain.gain.value = ST.micGain * (ST.micBoost ? 1.8 : 1);
-            } catch (e) { /* ignore */ }
+            rebuildMic().then(function () { U.toast('میکروفون عوض شد.', 'success'); });
+          } else {
+            U.toast('میکروفون انتخابی برای بار بعد ذخیره شد.', 'info');
           }
+        });
+        if (spkSel) spkSel.addEventListener('change', function () {
+          ST.speakerDeviceId = spkSel.value || '';
+          saveAudioPrefs();
+          applySpeakerToAll();
+          U.toast('اسپیکر عوض شد.', 'info');
         });
       }
     });
@@ -1198,6 +1557,7 @@
     leaveRoom: leaveRoom,
     isInRoom: function () { return ST.joined; },
     requestRooms: requestRooms,
-    _state: ST
+    _state: ST,
+    _quality: function () { return ST.quality; }
   };
 })();

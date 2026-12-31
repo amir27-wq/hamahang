@@ -482,7 +482,8 @@ function meetPublic(room) {
     participants.push({
       userId: p.userId, name: p.name, avatar: p.avatar, color: p.color,
       host: p.userId === room.hostId, mic: !!p.mic, cam: !!p.cam, screen: !!p.screen,
-      hand: !!p.hand, micAllowed: !!p.micAllowed, joinedAt: p.joinedAt
+      hand: !!p.hand, micAllowed: !!p.micAllowed, joinedAt: p.joinedAt,
+      quality: p.quality || 'good'
     });
   });
   return {
@@ -620,6 +621,7 @@ function handleMeetMessage(ws, conn, m) {
     if (typeof m.cam === 'boolean') p.cam = m.cam;
     if (typeof m.screen === 'boolean') p.screen = m.screen;
     if (typeof m.hand === 'boolean') p.hand = m.hand;
+    if (m.quality === 'good' || m.quality === 'fair' || m.quality === 'poor') p.quality = m.quality;
     meetSendRoom(room);
     return;
   }
@@ -741,7 +743,7 @@ server.on('upgrade', (req, socket, head) => {
       if (!m || typeof m !== 'object') return;
       const conn = conns.get(ws);
       if (!conn) return;
-      if (m.t === 'ping') { send(ws, { t: 'pong', at: Date.now() }); return; }
+      if (m.t === 'ping') { send(ws, { t: 'pong', at: Date.now(), ts: m.ts || null }); return; }
       if (m.t === 'presence') {
         if (typeof m.status === 'string' && ['online', 'idle', 'dnd', 'invisible'].includes(m.status)) conn.status = m.status;
         conn.stageId = m.stageId ? String(m.stageId).slice(0, 80) : null;
