@@ -25,8 +25,10 @@ CREATE TABLE IF NOT EXISTS users (
   username TEXT NOT NULL UNIQUE COLLATE NOCASE,
   display_name TEXT NOT NULL,
   avatar_emoji TEXT NOT NULL DEFAULT '🎧',
+  avatar_url TEXT NOT NULL DEFAULT '',
   color TEXT NOT NULL DEFAULT '#5865F2',
   bio TEXT NOT NULL DEFAULT '',
+  birth_date TEXT NOT NULL DEFAULT '',
   status TEXT NOT NULL DEFAULT 'online',
   salt TEXT NOT NULL,
   password_hash TEXT NOT NULL,
@@ -150,7 +152,23 @@ CREATE TABLE IF NOT EXISTS blobs (
   size INTEGER,
   created_at INTEGER NOT NULL
 );
+
+CREATE TABLE IF NOT EXISTS dms (
+  id TEXT PRIMARY KEY,
+  user1 TEXT NOT NULL,
+  user2 TEXT NOT NULL,
+  created_at INTEGER NOT NULL,
+  updated_at INTEGER NOT NULL,
+  UNIQUE(user1, user2)
+);
 `);
+
+// ستون‌های تازهٔ پروفایل برای دیتابیس‌های قبلی (اگر از قبل ساخته شده باشند)
+function ensureColumn(table, column, definition) {
+  try { sqlite.exec('ALTER TABLE ' + table + ' ADD COLUMN ' + column + ' ' + definition); } catch (e) { /* ignore */ }
+}
+ensureColumn('users', 'avatar_url', "TEXT NOT NULL DEFAULT ''");
+ensureColumn('users', 'birth_date', "TEXT NOT NULL DEFAULT ''");
 
 const bus = new EventEmitter();
 bus.setMaxListeners(100);
@@ -233,7 +251,8 @@ function mapUser(r) {
   if (!r) return null;
   return {
     id: r.id, username: r.username, displayName: r.display_name,
-    avatarEmoji: r.avatar_emoji, color: r.color, bio: r.bio || '',
+    avatarEmoji: r.avatar_emoji, avatarUrl: r.avatar_url || '', color: r.color, bio: r.bio || '',
+    birthDate: r.birth_date || '',
     status: r.status || 'online', createdAt: r.created_at
   };
 }
@@ -382,6 +401,8 @@ function updateProfile(userId, patch) {
   let displayName = row.display_name;
   let bio = row.bio;
   let avatarEmoji = row.avatar_emoji;
+  let avatarUrl = row.avatar_url || '';
+  let birthDate = row.birth_date || '';
   let color = row.color;
   let status = row.status;
   if (patch.displayName != null) {
@@ -391,10 +412,25 @@ function updateProfile(userId, patch) {
   }
   if (patch.bio != null) bio = String(patch.bio).trim().slice(0, 160);
   if (patch.avatarEmoji) avatarEmoji = String(patch.avatarEmoji).slice(0, 8);
+  if (patch.avatarUrl != null) {
+    const v = String(patch.avatarUrl).trim();
+    if (v && !/^https?:\/\/[^\s]+$/i.test(v)) throw err('لینک عکس پروفایل باید با http یا https شروع شود.');
+    if (v.length > 600) throw err('لینک عکس پروفایل خیلی طولانی است.');
+    avatarUrl = v;
+  }
+  if (patch.birthDate != null) {
+    const v = String(patch.birthDate).trim();
+    if (v) {
+      if (!/^\d{4}-\d{2}-\d{2}$/.test(v)) throw err('تاریخ تولد باید به شکل سال-ماه-روز باشد.');
+      const d = new Date(v + 'T00:00:00');
+      if (isNaN(d.getTime()) || d.getFullYear() < 1900 || d.getTime() > now()) throw err('تاریخ تولد معتبر نیست.');
+    }
+    birthDate = v;
+  }
   if (patch.color) color = safeColor(patch.color, color);
   if (patch.status && ['online', 'idle', 'dnd', 'invisible'].includes(patch.status)) status = patch.status;
-  sqlite.prepare('UPDATE users SET display_name = ?, bio = ?, avatar_emoji = ?, color = ?, status = ? WHERE id = ?')
-    .run(displayName, bio, avatarEmoji, color, status, userId);
+  sqlite.prepare('UPDATE users SET display_name = ?, bio = ?, avatar_emoji = ?, avatar_url = ?, birth_date = ?, color = ?, status = ? WHERE id = ?')
+    .run(displayName, bio, avatarEmoji, avatarUrl, birthDate, color, status, userId);
   const user = mapUser(sqlite.prepare('SELECT * FROM users WHERE id = ?').get(userId));
   bus.emit('event', { scope: 'users', user });
   return user;
@@ -838,6 +874,176 @@ function togglePin(channelId, msgId, userId, pinned) {
 }
 
 // ---------------------------------------------------------------------------
+// direct messages (پیام مستقیم دو نفره)
+// ---------------------------------------------------------------------------
+function dmRow(id) {
+  return sqlite.prepare('SELECT * FROM dms WHERE id = ?').get(String(id || ''));
+}
+
+function dmPair(a, b) {
+  return String(a) < String(b) ? [String(a), String(b)] : [String(b), String(a)];
+}
+
+function dmForPair(a, b) {
+  const p = dmPair(a, b);
+  return sqlite.prepare('SELECT * FROM dms WHERE user1 = ? AND user2 = ?').get(p[0], p[1]);
+}
+
+function requireDm(dmId, userId) {
+  const row = dmRow(dmId);
+  if (!row || (row.user1 !== userId && row.user2 !== userId)) throw err('گفتگو پیدا نشد.', 404);
+  return row;
+}
+
+function mapDm(row, userId) {
+  const otherId = row.user1 === userId ? row.user2 : row.user1;
+  const lastRow = sqlite.prepare('SELECT * FROM messages WHERE channel_id = ? ORDER BY created_at DESC LIMIT 1').get(row.id);
+  const lastRead = sqlite.prepare('SELECT last_read_at FROM reads WHERE user_id = ? AND channel_id = ?').get(userId, row.id);
+  const since = lastRead ? lastRead.last_read_at : 0;
+  const unread = sqlite.prepare('SELECT COUNT(*) c FROM messages WHERE channel_id = ? AND author_id != ? AND created_at > ?').get(row.id, userId, since).c;
+  let lastMessage = null;
+  if (lastRow) {
+    const m = mapMessage(lastRow, null);
+    lastMessage = { id: m.id, authorId: m.authorId, content: m.content, createdAt: m.createdAt };
+    if (m.attachment) lastMessage.attachment = { name: m.attachment.name || 'file', type: m.attachment.type || '' };
+  }
+  return {
+    id: row.id, otherId,
+    createdAt: row.created_at, updatedAt: row.updated_at,
+    lastMessage, unread: Number(unread) || 0
+  };
+}
+
+function dmsFor(userId) {
+  const rows = sqlite.prepare('SELECT * FROM dms WHERE user1 = ? OR user2 = ? ORDER BY updated_at DESC').all(userId, userId);
+  return rows.map((r) => mapDm(r, userId));
+}
+
+// جستجوی کاربران با نام، نام کاربری یا شناسه (ID)
+function searchUsers(query) {
+  const q = String(query || '').trim().replace(/^[@#]/, '').slice(0, 40).toLowerCase();
+  const rows = sqlite.prepare('SELECT * FROM users ORDER BY display_name COLLATE NOCASE ASC').all();
+  const list = rows.filter((u) => !q ||
+    String(u.username || '').toLowerCase().indexOf(q) !== -1 ||
+    String(u.display_name || '').toLowerCase().indexOf(q) !== -1 ||
+    String(u.id || '').toLowerCase().indexOf(q) !== -1);
+  return list.slice(0, 30).map(mapUser);
+}
+
+function dmFor(dmId, userId) {
+  return mapDm(requireDm(dmId, userId), userId);
+}
+
+function dmEnsure(userId, otherId) {
+  otherId = String(otherId || '');
+  if (!otherId) throw err('کاربر پیدا نشد.', 404);
+  if (otherId === userId) throw err('نمی‌توانی با خودت پیام مستقیم بفرستی.');
+  if (!sqlite.prepare('SELECT id FROM users WHERE id = ?').get(otherId)) throw err('کاربر پیدا نشد.', 404);
+  let row = dmForPair(userId, otherId);
+  if (!row) {
+    const p = dmPair(userId, otherId);
+    const id = uid('dm'), t = now();
+    sqlite.prepare('INSERT INTO dms (id, user1, user2, created_at, updated_at) VALUES (?, ?, ?, ?, ?)').run(id, p[0], p[1], t, t);
+    row = dmRow(id);
+  }
+  return row;
+}
+
+function dmMessages(dmId, userId) {
+  const row = requireDm(dmId, userId);
+  const rx = reactionsForChannel(row.id);
+  return sqlite.prepare('SELECT * FROM messages WHERE channel_id = ? ORDER BY created_at ASC').all(row.id)
+    .map((r) => mapMessage(r, rx[r.id]));
+}
+
+function emitDm(row, ev) {
+  const payload = { scope: 'dm', dmId: row.id, userIds: [row.user1, row.user2] };
+  Object.keys(ev || {}).forEach((k) => { payload[k] = ev[k]; });
+  bus.emit('event', payload);
+}
+
+function dmSend(userId, dmId, data) {
+  const row = requireDm(dmId, userId);
+  data = data || {};
+  const content = String(data.content || '').trim();
+  if (!content && !data.attachment) throw err('پیام خالی است.');
+  if (content.length > 2000) throw err('پیام خیلی طولانی است (حداکثر ۲۰۰۰ نویسه).');
+  let replyTo = null;
+  if (data.replyTo) {
+    const target = sqlite.prepare('SELECT id FROM messages WHERE id = ? AND channel_id = ?').get(String(data.replyTo), row.id);
+    if (target) replyTo = target.id;
+  }
+  let attachment = null;
+  if (data.attachment && typeof data.attachment === 'object') {
+    const a = data.attachment;
+    const att = {
+      name: String(a.name || 'file').slice(0, 120),
+      type: String(a.type || '').slice(0, 80),
+      size: Number(a.size) || 0,
+      url: String(a.url || a.dataUrl || '').slice(0, 2000000)
+    };
+    if (att.url) attachment = att;
+  }
+  const id = safeId(data.id, 'm');
+  const existing = sqlite.prepare('SELECT * FROM messages WHERE id = ?').get(id);
+  if (existing) {
+    if (existing.channel_id === row.id) return mapMessage(existing, reactionsForMessage(id));
+    throw err('شناسه پیام تکراری است.');
+  }
+  sqlite.prepare(
+    'INSERT INTO messages (id, channel_id, group_id, author_id, content, system, created_at, reply_to, attachment) VALUES (?, ?, ?, ?, ?, 0, ?, ?, ?)'
+  ).run(id, row.id, 'dm', userId, content, now(), replyTo, attachment ? JSON.stringify(attachment) : null);
+  sqlite.prepare('UPDATE dms SET updated_at = ? WHERE id = ?').run(now(), row.id);
+  const mrow = sqlite.prepare('SELECT * FROM messages WHERE id = ?').get(id);
+  const message = mapMessage(mrow, {});
+  emitDm(row, { kind: 'new', message });
+  return message;
+}
+
+function dmEdit(userId, dmId, msgId, content) {
+  content = String(content || '').trim();
+  if (!content) throw err('متن پیام نمی‌تواند خالی باشد.');
+  if (content.length > 2000) throw err('پیام خیلی طولانی است (حداکثر ۲۰۰۰ نویسه).');
+  const row = requireDm(dmId, userId);
+  const m = sqlite.prepare('SELECT * FROM messages WHERE id = ? AND channel_id = ?').get(msgId, row.id);
+  if (!m) throw err('پیام پیدا نشد.', 404);
+  if (m.author_id !== userId) throw err('فقط نویسنده می‌تواند پیام را ویرایش کند.', 403);
+  sqlite.prepare('UPDATE messages SET content = ?, edited_at = ? WHERE id = ?').run(content, now(), msgId);
+  const message = mapMessage(sqlite.prepare('SELECT * FROM messages WHERE id = ?').get(msgId), reactionsForMessage(msgId));
+  emitDm(row, { kind: 'update', message });
+  return message;
+}
+
+function dmDelete(userId, dmId, msgId) {
+  const row = requireDm(dmId, userId);
+  const m = sqlite.prepare('SELECT * FROM messages WHERE id = ? AND channel_id = ?').get(msgId, row.id);
+  if (!m) return true;
+  if (m.author_id !== userId) throw err('اجازه حذف این پیام را نداری.', 403);
+  sqlite.prepare('DELETE FROM reactions WHERE message_id = ?').run(msgId);
+  sqlite.prepare('DELETE FROM messages WHERE id = ?').run(msgId);
+  emitDm(row, { kind: 'delete', messageId: msgId });
+  return true;
+}
+
+function dmReact(userId, dmId, msgId, emoji, active) {
+  const row = requireDm(dmId, userId);
+  const m = sqlite.prepare('SELECT * FROM messages WHERE id = ? AND channel_id = ?').get(msgId, row.id);
+  if (!m) throw err('پیام پیدا نشد.', 404);
+  const e = String(emoji || '').slice(0, 8);
+  if (!e) throw err('واکنش نامعتبر است.');
+  const has = !!sqlite.prepare('SELECT 1 x FROM reactions WHERE message_id = ? AND emoji = ? AND user_id = ?').get(msgId, e, userId);
+  const want = typeof active === 'boolean' ? active : !has;
+  if (want && !has) {
+    sqlite.prepare('INSERT OR IGNORE INTO reactions (message_id, emoji, user_id) VALUES (?, ?, ?)').run(msgId, e, userId);
+  } else if (!want && has) {
+    sqlite.prepare('DELETE FROM reactions WHERE message_id = ? AND emoji = ? AND user_id = ?').run(msgId, e, userId);
+  }
+  const message = mapMessage(sqlite.prepare('SELECT * FROM messages WHERE id = ?').get(msgId), reactionsForMessage(msgId));
+  emitDm(row, { kind: 'update', message });
+  return message;
+}
+
+// ---------------------------------------------------------------------------
 // tracks
 // ---------------------------------------------------------------------------
 function canEditTrack(gid, trackRow, userId) {
@@ -1063,7 +1269,8 @@ function readsFor(userId) {
 }
 
 function markRead(userId, channelId) {
-  if (!channelId || !channelRow(channelId)) return false;
+  if (!channelId) return false;
+  if (!channelRow(channelId) && !dmRow(channelId)) return false;
   const prev = sqlite.prepare('SELECT last_read_at FROM reads WHERE user_id = ? AND channel_id = ?').get(userId, channelId);
   const t = now();
   if (prev && t - prev.last_read_at < 1500) return false;
@@ -1135,6 +1342,7 @@ function bootstrap(user) {
     reads: readsFor(user.id),
     favs: favsFor(user.id),
     unread: unreadFor(user.id, userRow),
+    dms: dmsFor(user.id),
     lives: liveMap()
   };
 }
@@ -1364,6 +1572,7 @@ module.exports = {
   saveBlob, blobRow, blobPath, removeBlobFile,
   readsFor, markRead, favsFor, setFav,
   bootstrap, groupData, unreadFor,
+  dmsFor, dmFor, dmEnsure, dmMessages, dmSend, dmEdit, dmDelete, dmReact, searchUsers,
   setLive, endLive, setLiveController, liveMap, pruneLives,
   allUsers
 };

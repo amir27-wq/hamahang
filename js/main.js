@@ -25,7 +25,14 @@
     mentionEnd: 0,
     typingUsers: {},
     lastTypingAt: 0,
-    pendingInvite: null
+    pendingInvite: null,
+    dmId: null,
+    pmQuery: '',
+    pmDraft: '',
+    pmReplyTo: null,
+    pmEditingId: null,
+    pmEditDraft: '',
+    pmAttachment: null
   };
 
   let sidebarTimer = null;
@@ -133,6 +140,7 @@
   function renderMain() {
     if (st.view === 'home') { MR.shell.renderHome(); return; }
     if (st.view === 'didar') { if (MR.meet && MR.meet.renderView) MR.meet.renderView(); return; }
+    if (st.view === 'dm') { if (MR.pm && MR.pm.renderView) MR.pm.renderView(); return; }
     const g = curGroup();
     if (!g) { MR.shell.renderHome(); return; }
     if (st.channelKey === 'library') { MR.library.renderView(); return; }
@@ -212,6 +220,7 @@
     if (!g || !g.members[uid]) { U.toast('گروه پیدا نشد یا عضو آن نیستی.', 'error'); return; }
     st.view = 'group';
     st.groupId = g.id;
+    st.dmId = null;
     if (channelKey !== 'library' && !validChannelKey(g, channelKey)) channelKey = firstChannelKey(g);
     st.channelKey = channelKey || firstChannelKey(g);
     st.replyTo = null;
@@ -241,6 +250,8 @@
     st.view = 'home';
     st.groupId = null;
     st.channelKey = null;
+    st.dmId = null;
+    st.pmReplyTo = null; st.pmEditingId = null; st.pmEditDraft = ''; st.pmAttachment = null;
     st.replyTo = null;
     st.editingId = null;
     st.editDraft = '';
@@ -259,11 +270,65 @@
     st.view = 'didar';
     st.groupId = null;
     st.channelKey = null;
+    st.dmId = null;
+    st.pmReplyTo = null; st.pmEditingId = null; st.pmEditDraft = ''; st.pmAttachment = null;
     st.replyTo = null; st.editingId = null; st.editDraft = ''; st.pendingAttachment = null;
     st.mentionQuery = null; st.mentionOptions = []; st.queueOpen = false; st.typingUsers = {};
     closeMobileDrawers();
     app._presenceSig = presenceSignature();
     renderAll();
+  }
+
+  // =========================================================================
+  // DIRECT MESSAGES (پیام مستقیم دو نفره)
+  // =========================================================================
+  function goDms() {
+    st.view = 'dm';
+    st.dmId = null;
+    st.groupId = null;
+    st.channelKey = null;
+    st.pmReplyTo = null; st.pmEditingId = null; st.pmEditDraft = ''; st.pmAttachment = null;
+    st.replyTo = null; st.editingId = null; st.editDraft = ''; st.pendingAttachment = null;
+    st.mentionQuery = null; st.mentionOptions = []; st.queueOpen = false; st.typingUsers = {};
+    closeMobileDrawers();
+    app._presenceSig = presenceSignature();
+    renderAll();
+  }
+
+  async function openDm(dmId) {
+    if (!dmId) return;
+    st.view = 'dm';
+    st.dmId = dmId;
+    st.groupId = null;
+    st.channelKey = null;
+    st.pmReplyTo = null; st.pmEditingId = null; st.pmEditDraft = ''; st.pmAttachment = null;
+    st.pmQuery = '';
+    st.replyTo = null; st.editingId = null; st.editDraft = ''; st.pendingAttachment = null;
+    st.mentionQuery = null; st.mentionOptions = []; st.queueOpen = false; st.typingUsers = {};
+    closeMobileDrawers();
+    app._presenceSig = presenceSignature();
+    try {
+      await db.ensureDm(dmId);
+    } catch (ex) {
+      U.toast((ex && ex.message) || 'بارگذاری گفتگو ممکن نشد.', 'error');
+    }
+    db.dmMarkRead(dmId);
+    renderAll();
+    scheduleSidebarSoon();
+    const mainEl = document.getElementById('main');
+    if (mainEl) mainEl.scrollTop = 0;
+  }
+
+  async function startDmWithUser(userId) {
+    if (!userId) return null;
+    try {
+      const dm = await db.openDm(userId);
+      if (dm) await openDm(dm.id);
+      return dm;
+    } catch (ex) {
+      U.toast((ex && ex.message) || 'شروع گفتگو ممکن نشد.', 'error');
+      return null;
+    }
   }
 
   function refreshAll() {
@@ -311,6 +376,19 @@
         return;
       }
     }
+    if (scope === 'dm') {
+      if (st.view === 'dm' && st.dmId === m.dmId) {
+        if (m.kind === 'new') db.dmMarkRead(st.dmId);
+        if (MR.pm && MR.pm.refreshMessages) MR.pm.refreshMessages({ autoScroll: true });
+      }
+      scheduleSidebarSoon();
+      return;
+    }
+    if (scope === 'dm-list') {
+      scheduleSidebarSoon();
+      if (st.view === 'dm') renderMain();
+      return;
+    }
     if (scope === 'messages') {
       if (st.view === 'group' && st.channelKey === m.channelId) {
         db.markRead(uid, st.channelKey);
@@ -343,6 +421,9 @@
     if (scope === 'users') {
       MR.shell.renderMembers();
       scheduleSidebarSoon();
+      if (st.view === 'dm') {
+        if (MR.pm && MR.pm.renderView) MR.pm.renderView();
+      }
       if (st.view === 'group') {
         if (st.channelKey === 'library') MR.library.refreshList();
         else if (isPlaylistKey(st.channelKey)) MR.playlists.refreshList();
@@ -425,8 +506,9 @@
     try { if (MR.meet && MR.meet.leaveRoom) MR.meet.leaveRoom({ silent: true }); } catch (e) { /* ignore */ }
     try { MR.player.shutdown(); } catch (e) { /* ignore */ }
     db.setSession(null);
-    st.view = 'home'; st.groupId = null; st.channelKey = null;
+    st.view = 'home'; st.groupId = null; st.channelKey = null; st.dmId = null;
     st.replyTo = null; st.editingId = null; st.editDraft = ''; st.pendingAttachment = null;
+    st.pmQuery = ''; st.pmDraft = ''; st.pmReplyTo = null; st.pmEditingId = null; st.pmEditDraft = ''; st.pmAttachment = null;
     st.drafts = {}; st.typingUsers = {}; st.queueOpen = false; st.mentionQuery = null; st.mentionOptions = [];
     st.mobileSidebarOpen = false; st.mobileMembersOpen = false;
     app._presenceSig = '';
@@ -638,6 +720,8 @@
       if (!t || !t.matches) return;
       if (t.matches('[data-composer]')) { MR.chat.onComposerInput(t); return; }
       if (t.matches('[data-edit-input]')) { MR.chat.onEditInput(t); return; }
+      if (t.matches('[data-pm-input]')) { MR.pm.onInput(t); return; }
+      if (t.matches('[data-pm-edit]')) { MR.pm.onEditInput(t); return; }
       if (t.matches('[data-lib-search]')) { MR.library.onSearchInput(t); return; }
       if (t.matches('[data-pd-vol]')) {
         const v = Number(t.value) || 0;
@@ -670,6 +754,7 @@
       }
       if (t.matches('[data-lib-sort]')) { MR.library.onSortChange(t); return; }
       if (t.id === 'chatFileInput') { MR.chat.handleFilePicked(t); return; }
+      if (t.id === 'pmFileInput') { MR.pm.handleFilePicked(t); return; }
     });
 
     document.addEventListener('keydown', function (e) {
@@ -701,6 +786,14 @@
       }
       if (t && t.matches && t.matches('[data-edit-input]')) {
         MR.chat.onEditKeydown(e);
+        return;
+      }
+      if (t && t.matches && t.matches('[data-pm-input]')) {
+        MR.pm.onKeydown(e);
+        return;
+      }
+      if (t && t.matches && t.matches('[data-pm-edit]')) {
+        MR.pm.onEditKeydown(e);
         return;
       }
       if (e.key === 'Escape') {
@@ -781,8 +874,9 @@
     events.on('session:expired', function () {
       if (!db.currentUserId()) return;
       db.setSession(null);
-      st.view = 'home'; st.groupId = null; st.channelKey = null;
+      st.view = 'home'; st.groupId = null; st.channelKey = null; st.dmId = null;
       st.replyTo = null; st.editingId = null; st.editDraft = ''; st.pendingAttachment = null;
+      st.pmQuery = ''; st.pmDraft = ''; st.pmReplyTo = null; st.pmEditingId = null; st.pmEditDraft = ''; st.pmAttachment = null;
       st.drafts = {}; st.typingUsers = {}; st.queueOpen = false; st.mentionQuery = null; st.mentionOptions = [];
       st.mobileSidebarOpen = false; st.mobileMembersOpen = false;
       app._presenceSig = '';
@@ -813,6 +907,9 @@
     navigate: navigate,
     goHome: goHome,
     goDidar: goDidar,
+    goDms: goDms,
+    openDm: openDm,
+    startDmWithUser: startDmWithUser,
     refreshAll: refreshAll,
     refreshChrome: refreshChrome,
     refreshView: refreshView,

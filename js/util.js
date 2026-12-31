@@ -65,7 +65,18 @@
     const emoji = u.avatarEmoji || (u.displayName || u.username || '?').trim().charAt(0) || '?';
     const cls = 'avatar avatar-' + (size || 'md') + (opts.cls ? ' ' + opts.cls : '');
     const dot = opts.status ? '<span class="status-dot st-' + opts.status + '" data-status-dot="' + U.esc(u.id || '') + '"></span>' : '';
-    return '<span class="' + cls + '" style="--av-bg:' + color + '">' + U.esc(emoji) + dot + '</span>';
+    const img = u.avatarUrl ? '<img class="av-img" src="' + U.esc(u.avatarUrl) + '" alt="" loading="lazy" referrerpolicy="no-referrer" onerror="this.remove()">' : '';
+    return '<span class="' + cls + '" style="--av-bg:' + color + '">' + img + '<span class="av-emoji">' + U.esc(emoji) + '</span>' + dot + '</span>';
+  };
+
+  U.fmtBirthDate = function (ymd) {
+    const s = String(ymd || '').trim();
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(s)) return '';
+    try {
+      const d = new Date(s + 'T00:00:00');
+      if (isNaN(d.getTime())) return '';
+      return d.toLocaleDateString('fa-IR', { year: 'numeric', month: 'long', day: 'numeric' });
+    } catch (e) { return ''; }
   };
 
   U.groupIconHTML = function (group, size) {

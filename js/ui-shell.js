@@ -36,6 +36,8 @@
     let html = '';
     html += '<button type="button" class="rail-btn rail-home ' + (st.view === 'home' ? 'active' : '') + '" data-action="go-home" data-tip="خانه و کاوش" aria-label="خانه">' + icon('home', 22) + '</button>';
     html += '<button type="button" class="rail-btn rail-didar ' + (st.view === 'didar' ? 'active' : '') + '" data-action="go-didar" data-tip="دیدار — تماس تصویری و اشتراک صفحه" aria-label="دیدار">' + icon('video', 22) + ((MR.meet && MR.meet.isInRoom && MR.meet.isInRoom()) ? '<span class="rail-live-dot"></span>' : '') + '</button>';
+    const dmUnread = db.dmUnreadTotal();
+    html += '<button type="button" class="rail-btn rail-dm ' + (st.view === 'dm' ? 'active' : '') + '" data-action="go-dms" data-tip="پیام‌های مستقیم" aria-label="پیام‌های مستقیم">' + icon('chat', 22) + (dmUnread ? '<span class="rail-badge">' + (dmUnread > 9 ? '9+' : dmUnread) + '</span>' : '') + '</button>';
     html += '<div class="rail-sep"></div>';
     groups.forEach(function (g) {
       const active = st.view === 'group' && st.groupId === g.id;
@@ -76,6 +78,34 @@
     );
   }
 
+  function dmSectionHTML(opts) {
+    opts = opts || {};
+    const uid = db.currentUserId();
+    const dms = db.getDms();
+    const st = appState();
+    const list = opts.limit ? dms.slice(0, opts.limit) : dms;
+    let html = '<div class="side-section"><div class="side-label"><span>پیام‌های مستقیم</span>' +
+      '<button type="button" class="icon-btn" data-action="go-dms" title="پیام مستقیم جدید">' + icon('plus', 15) + '</button></div>';
+    if (list.length) {
+      list.forEach(function (d) {
+        const other = db.getUser(d.otherId) || { id: d.otherId, displayName: 'کاربر', username: '', color: '#5865F2' };
+        const active = st.view === 'dm' && st.dmId === d.id;
+        const lm = d.lastMessage;
+        const preview = lm ? ((lm.authorId === uid ? 'تو: ' : '') + (lm.content || (lm.attachment ? 'تصویر' : ''))) : 'شروع گفتگو…';
+        html += '<button type="button" class="channel dm-row ' + (active ? 'selected' : '') + '" data-action="open-dm" data-dm-id="' + U.esc(d.id) + '">' +
+          U.avatarHTML(other, 'xs', { status: MR.presence.statusOf(other.id) }) +
+          '<span class="dm-row-text"><span class="ch-name">' + U.esc(other.displayName) + '</span>' +
+          '<span class="dm-preview">' + U.esc(U.excerpt(preview, 34)) + '</span></span>' +
+          ((d.unread || 0) > 0 ? '<span class="channel-badge">' + (d.unread > 9 ? '9+' : d.unread) + '</span>' : '') +
+          '</button>';
+      });
+    } else {
+      html += '<div class="side-empty">هنوز گفتگوی مستقیمی نداری. با + یک نفر رو پیدا کن و پیام بده.</div>';
+    }
+    html += '</div>';
+    return html;
+  }
+
   function renderSidebar() {
     const el = document.getElementById('sidebar');
     if (!el) return;
@@ -110,8 +140,9 @@
       } else {
         html += '<div class="side-empty">هنوز عضو هیچ گروهی نیستی. یک گروه بساز یا با کد دعوت وارد شو.</div>';
       }
-      html += '</div></div>';
-      html += userFootHTML();
+      html += '</div>';
+      html += dmSectionHTML({});
+      html += '</div>' + userFootHTML();
       el.innerHTML = html;
       return;
     }
@@ -184,6 +215,8 @@
       html += '<div class="side-empty">هنوز پلی‌لیستی ساخته نشده. با + یکی بساز.</div>';
     }
     html += '</div>';
+
+    html += dmSectionHTML({ limit: 12 });
 
     html += '</div>' + userFootHTML();
     el.innerHTML = html;
@@ -1098,8 +1131,13 @@
       '<form id="profileForm" novalidate>' +
         '<div class="profile-head">' + U.avatarHTML(u, 'xl') +
           '<div><h3>' + U.esc(u.displayName) + '</h3><div class="p-tag">@' + U.esc(u.username) + '</div></div></div>' +
+        '<div class="profile-id-row"><span>شناسه کاربری (ID):</span><code dir="ltr">' + U.esc(u.id) + '</code>' +
+          '<button type="button" class="btn btn-soft btn-xs" data-action="copy-uid" data-uid="' + U.esc(u.id) + '">' + icon('copy', 13) + ' کپی</button></div>' +
         '<label class="field"><span>نام نمایشی</span><input name="displayName" maxlength="24" value="' + U.esc(u.displayName) + '" required></label>' +
         '<div class="field"><span>آواتار (ایموجی)</span>' + emojiGridHTML(U.AVATAR_EMOJIS, u.avatarEmoji || '🎧', 'emoji') + '</div>' +
+        '<label class="field"><span>لینک عکس پروفایل (اختیاری)</span><input name="avatarUrl" type="url" dir="ltr" autocomplete="off" spellcheck="false" placeholder="https://example.com/photo.jpg" value="' + U.esc(u.avatarUrl || '') + '"></label>' +
+        '<p class="form-hint" style="margin:-4px 0 10px">اگه لینک عکس بذاری، به‌جای ایموجی عکس خودت نمایش داده می‌شه.</p>' +
+        '<label class="field"><span>تاریخ تولد (اختیاری)</span><input name="birthDate" type="date" dir="ltr" value="' + U.esc(u.birthDate || '') + '"></label>' +
         '<div class="field"><span>رنگ پروفایل</span>' + swatchHTML(u.color, 'color') + '</div>' +
         '<div class="field"><span>وضعیت</span><select name="status">' +
           ['online', 'idle', 'dnd', 'invisible'].map(function (s) {
@@ -1140,7 +1178,8 @@
           try {
             await db.updateProfile(db.currentUserId(), {
               displayName: fd.get('displayName'), avatarEmoji: fd.get('emoji'), color: fd.get('color'),
-              status: fd.get('status'), bio: fd.get('bio')
+              status: fd.get('status'), bio: fd.get('bio'),
+              avatarUrl: fd.get('avatarUrl'), birthDate: fd.get('birthDate')
             });
             close();
             MR.app.refreshAll();
@@ -1180,15 +1219,21 @@
     else if (role === 'admin') meta += '<span class="chip role-admin">' + icon('shield', 11) + ' مدیر گروه</span>';
     else if (role === 'member') meta += '<span class="chip">' + icon('users', 11) + ' عضو گروه</span>';
     meta += '<span class="chip">' + icon('clock', 11) + ' کاربر از ' + U.timeAgo(u.createdAt || Date.now()) + '</span>';
+    const birth = u.birthDate ? U.fmtBirthDate(u.birthDate) : '';
     const body =
       '<div class="profile-head">' + U.avatarHTML(u, 'xxl', { status: status }) +
         '<div><h3>' + U.esc(u.displayName) + '</h3><div class="p-tag">@' + U.esc(u.username) + '</div>' +
         '<div style="font-size:12px;color:var(--muted);margin-top:4px">' + statusLabel + (u.id === uid ? ' • این تویی!' : '') + '</div></div></div>' +
       '<div class="profile-bio">' + U.esc(u.bio || 'این کاربر هنوز بیوگرافی ننوشته.') + '</div>' +
+      (birth ? '<div class="profile-birth">🎂 تاریخ تولد: ' + U.esc(birth) + '</div>' : '') +
+      '<div class="profile-id-row"><span>شناسه کاربری (ID):</span><code dir="ltr">' + U.esc(u.id) + '</code>' +
+        '<button type="button" class="btn btn-soft btn-xs" data-action="copy-uid" data-uid="' + U.esc(u.id) + '">' + icon('copy', 13) + ' کپی</button></div>' +
       '<div class="profile-meta">' + meta + '</div>';
+    const isSelf = u.id === uid;
     U.openModal({
       title: 'پروفایل کاربر', size: 'sm', body: body,
-      footer: '<button type="button" class="btn btn-primary" data-modal-close>بستن</button>'
+      footer: (isSelf ? '' : '<button type="button" class="btn btn-primary" data-action="dm-with-user" data-user-id="' + U.esc(u.id) + '">' + icon('chat', 15) + ' پیام مستقیم</button>') +
+        '<button type="button" class="btn ' + (isSelf ? 'btn-primary' : 'btn-ghost') + '" data-modal-close>بستن</button>'
     });
   }
 
@@ -1224,6 +1269,7 @@
   actions['open-create-channel'] = function (el) { openCreateChannelModal(el.dataset.type || 'text'); };
   actions['open-profile'] = function () { openProfileModal(); };
   actions['open-user'] = function (el) { openUserProfileModal(el.dataset.userId); };
+  actions['copy-uid'] = function (el) { U.copy(el.dataset.uid || '', 'شناسه کاربری کپی شد'); };
   actions['view-image'] = function (el) { openImageViewer(el.src, el.dataset.name || 'تصویر'); };
   actions['toggle-mute'] = function () {
     MR.player.toggleMute();

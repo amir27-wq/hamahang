@@ -2035,3 +2035,71 @@ body.gaming-mode .meet-self-audio { background: rgba(255, 255, 255, .04); }
   .pd-cover, .track-art.pd-cover { width: 36px; height: 36px; font-size: 17px; }
   .pd-extra .pd-btn, .pd-extra .icon-btn { width: 27px; height: 27px; }
 }
+
+/* ==========================================================================
+   v9 — پیام مستقیم دو نفره (PM) + عکس، تاریخ تولد و شناسه در پروفایل
+   ========================================================================== */
+/* عکس پروفایل با لینک */
+.avatar .av-img { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; border-radius: 50%; z-index: 1; }
+.avatar .av-emoji { display: inline-grid; place-items: center; line-height: 1; }
+.avatar .status-dot { z-index: 3; }
+
+/* شناسه و تاریخ تولد در پروفایل */
+.profile-id-row {
+  display: flex; align-items: center; gap: 7px; flex-wrap: wrap; margin: 0 0 12px; padding: 7px 10px;
+  background: rgba(255, 255, 255, .06); border: 1px solid var(--glass-line-soft); border-radius: 10px;
+  font-size: 12px; color: var(--muted);
+}
+.profile-id-row code {
+  direction: ltr; font-family: inherit; font-weight: 700; color: var(--text-2);
+  background: rgba(0, 0, 0, .28); border-radius: 6px; padding: 2px 7px; font-size: 12px;
+}
+.profile-id-row .btn { margin-inline-start: auto; }
+.profile-birth {
+  margin: 0 0 10px; padding: 8px 11px; border-radius: 10px; font-size: 12.5px; color: var(--text-2);
+  background: rgba(255, 255, 255, .06); border: 1px solid var(--glass-line-soft);
+}
+
+/* ردیف گفتگوی مستقیم در نوار کناری */
+.channel.dm-row { align-items: center; gap: 8px; padding: 6px 7px; }
+.channel.dm-row .avatar { flex-shrink: 0; }
+.dm-row-text { flex: 1; min-width: 0; display: flex; flex-direction: column; line-height: 1.5; text-align: right; }
+.channel.dm-row .dm-row-text .ch-name { flex: none; font-size: 13px; font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; color: inherit; }
+.dm-preview { font-size: 11px; color: var(--faint); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; font-weight: 400; }
+
+/* صفحهٔ پیام‌های مستقیم */
+.pm-list-scroll { display: flex; flex-direction: column; gap: 10px; }
+.pm-search-wrap { display: flex; gap: 8px; }
+.pm-search-wrap .search-box { width: 100%; }
+.pm-result-head { font-size: 12px; font-weight: 700; color: var(--faint); margin-top: 2px; }
+.pm-results { display: flex; flex-direction: column; gap: 6px; }
+.pm-user-row {
+  display: flex; align-items: center; gap: 10px; flex-wrap: wrap; padding: 9px 11px;
+  background: rgba(255, 255, 255, .055); border: 1px solid var(--glass-line-soft); border-radius: 14px;
+}
+.pm-user-main { flex: 1; min-width: 120px; }
+.pm-user-name { font-size: 14px; font-weight: 700; color: #fff; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.pm-user-sub { font-size: 11.5px; color: var(--faint); margin-top: 2px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.pm-uid { color: var(--muted); }
+.pm-sec-head { margin: 8px 0 2px; }
+.pm-dm-list { display: flex; flex-direction: column; gap: 6px; }
+.pm-dm-card {
+  display: flex; align-items: center; gap: 11px; width: 100%; text-align: right; padding: 10px 12px; color: inherit;
+  background: rgba(255, 255, 255, .055); border: 1px solid var(--glass-line-soft); border-radius: 16px;
+  transition: background .14s, transform .14s, border-color .14s;
+}
+.pm-dm-card:hover { background: rgba(255, 255, 255, .11); border-color: var(--glass-line); transform: translateY(-1px); }
+.pm-dm-card:active { transform: scale(.99); }
+.pm-dm-info { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 2px; }
+.pm-dm-top { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+.pm-dm-top strong { font-size: 14px; color: #fff; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.pm-dm-time { font-size: 10.5px; color: var(--faint); flex-shrink: 0; }
+.pm-dm-sub { font-size: 11px; color: var(--faint); text-align: right; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.pm-dm-last { font-size: 12.5px; color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.pm-intro .ci-text p { margin: 4px 0 6px; font-size: 12.5px; color: var(--muted); }
+body.gaming-mode .pm-user-row, body.gaming-mode .pm-dm-card { background: rgba(255, 255, 255, .04); }
+
+@media (max-width: 860px) {
+  .pm-list-scroll { padding: 12px 11px 26px; }
+  .pm-user-row .btn { width: 100%; justify-content: center; }
+}

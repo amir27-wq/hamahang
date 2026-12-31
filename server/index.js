@@ -226,6 +226,47 @@ api.post('/channels/:cid/messages/:mid/pin', h((req) => {
 }));
 
 // ---------------------------------------------------------------------------
+// direct messages (پیام مستقیم دو نفره)
+// ---------------------------------------------------------------------------
+api.get('/dms', h((req) => ({ dms: store.dmsFor(userId(req)) })));
+
+api.get('/users/search', h((req) => ({ users: store.searchUsers(String((req.query || {}).q || '')) })));
+
+api.post('/dms', h((req) => {
+  const other = String((req.body || {}).userId || '');
+  const row = store.dmEnsure(userId(req), other);
+  return { dm: store.dmFor(row.id, userId(req)), messages: store.dmMessages(row.id, userId(req)) };
+}));
+
+api.get('/dms/:did/messages', h((req) => ({
+  dm: store.dmFor(req.params.did, userId(req)),
+  messages: store.dmMessages(req.params.did, userId(req))
+})));
+
+api.post('/dms/:did/messages', h((req) => ({
+  message: store.dmSend(userId(req), req.params.did, req.body || {})
+})));
+
+api.patch('/dms/:did/messages/:mid', h((req) => ({
+  message: store.dmEdit(userId(req), req.params.did, req.params.mid, (req.body || {}).content)
+})));
+
+api.delete('/dms/:did/messages/:mid', h((req) => {
+  store.dmDelete(userId(req), req.params.did, req.params.mid);
+  return { ok: true };
+}));
+
+api.post('/dms/:did/messages/:mid/reactions', h((req) => {
+  const body = req.body || {};
+  return { message: store.dmReact(userId(req), req.params.did, req.params.mid, body.emoji, body.active) };
+}));
+
+api.post('/dms/:did/read', h((req) => {
+  const changed = store.markRead(userId(req), req.params.did);
+  return { ok: true, changed };
+}));
+
+// ---------------------------------------------------------------------------
 // tracks
 // ---------------------------------------------------------------------------
 api.post('/groups/:gid/tracks', h((req) => store.addTrack(req.params.gid, userId(req), req.body || {})));
@@ -446,6 +487,14 @@ store.bus.on('event', (ev) => {
   if (!ev) return;
   if (ev.scope === 'public') { broadcastAll({ t: 'event', scope: 'public' }); return; }
   if (ev.scope === 'group-deleted') { broadcastAll({ t: 'event', scope: 'group-deleted', groupId: ev.groupId }); return; }
+  if (ev.scope === 'dm') {
+    const ids = new Set(ev.userIds || []);
+    const payload = { t: 'event', scope: 'dm', dmId: ev.dmId, kind: ev.kind };
+    if (ev.message) payload.message = ev.message;
+    if (ev.messageId) payload.messageId = ev.messageId;
+    conns.forEach((c, ws) => { if (ids.has(c.userId)) send(ws, payload); });
+    return;
+  }
   if (ev.scope === 'users') {
     conns.forEach((c) => { if (ev.user && c.userId === ev.user.id) c.status = ev.user.status || c.status; });
     broadcastAll({ t: 'event', scope: 'users', user: ev.user });

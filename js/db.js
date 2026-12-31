@@ -29,6 +29,9 @@
     playlists: {},
     messages: {},
     loadedGroups: {},
+    dms: {},
+    dmMessages: {},
+    dmLoaded: {},
     reads: {},
     favs: [],
     unread: {},
@@ -45,6 +48,9 @@
     state.playlists = {};
     state.messages = {};
     state.loadedGroups = {};
+    state.dms = {};
+    state.dmMessages = {};
+    state.dmLoaded = {};
     state.reads = {};
     state.favs = [];
     state.unread = {};
@@ -139,10 +145,14 @@
     state.reads = b.reads || {};
     state.favs = Array.isArray(b.favs) ? b.favs : [];
     state.unread = b.unread || {};
+    state.dms = {};
+    (b.dms || []).forEach(function (d) { if (d && d.id) state.dms[d.id] = d; });
     state.lives = b.lives || {};
     if (!opts.keepMessages) {
       state.messages = {};
       state.loadedGroups = {};
+      state.dmMessages = {};
+      state.dmLoaded = {};
     }
     if (state.me) state.users[state.me.id] = state.me;
   }
@@ -439,6 +449,137 @@
     return !!r.pinned;
   }
 
+  // ---------------- direct messages (پیام مستقیم) ----------------
+  function getDms() {
+    return Object.keys(state.dms).map(function (id) { return state.dms[id]; })
+      .filter(Boolean)
+      .sort(function (a, b) {
+        const ta = Math.max(a.updatedAt || 0, a.lastMessage ? a.lastMessage.createdAt || 0 : 0);
+        const tb = Math.max(b.updatedAt || 0, b.lastMessage ? b.lastMessage.createdAt || 0 : 0);
+        return tb - ta;
+      });
+  }
+  function getDm(id) { return (id && state.dms[id]) || null; }
+  function dmUnreadTotal() {
+    let n = 0;
+    Object.keys(state.dms).forEach(function (id) { n += (state.dms[id] && state.dms[id].unread) || 0; });
+    return n;
+  }
+  function searchUsers(query) {
+    const me = currentUserId();
+    let q = String(query || '').trim().toLowerCase();
+    if (q.charAt(0) === '@' || q.charAt(0) === '#') q = q.slice(1);
+    const list = Object.keys(state.users).map(function (id) { return state.users[id]; }).filter(function (u) {
+      return u && u.id !== me;
+    });
+    const matched = q ? list.filter(function (u) {
+      return String(u.username || '').toLowerCase().indexOf(q) !== -1 ||
+        String(u.displayName || '').toLowerCase().indexOf(q) !== -1 ||
+        String(u.id || '').toLowerCase().indexOf(q) !== -1;
+    }) : list;
+    return matched.sort(function (a, b) {
+      const an = String(a.displayName || a.username || ''), bn = String(b.displayName || b.username || '');
+      return an.localeCompare(bn, 'fa');
+    }).slice(0, 30);
+  }
+  async function searchUsersRemote(query) {
+    const r = await api('GET', '/api/users/search?q=' + encodeURIComponent(String(query || '')));
+    const list = (r.users || []).filter(function (u) { return u && u.id && u.id !== currentUserId(); });
+    list.forEach(function (u) { state.users[u.id] = u; });
+    return list;
+  }
+  function upsertDmMessage(m) {
+    if (!m || !m.channelId) return;
+    const list = state.dmMessages[m.channelId] = state.dmMessages[m.channelId] || [];
+    const i = list.findIndex(function (x) { return x.id === m.id; });
+    if (i === -1) list.push(m); else list[i] = m;
+  }
+  function removeDmMessage(dmId, msgId) {
+    const list = state.dmMessages[dmId];
+    if (!list) return;
+    const i = list.findIndex(function (x) { return x.id === msgId; });
+    if (i !== -1) list.splice(i, 1);
+  }
+  function isDmLoaded(dmId) { return !!state.dmLoaded[dmId]; }
+  function getDmMessages(dmId) { return state.dmMessages[dmId] || []; }
+  function getDmMessage(dmId, msgId) {
+    return getDmMessages(dmId).find(function (m) { return m.id === msgId; }) || null;
+  }
+  async function refreshDms() {
+    const r = await api('GET', '/api/dms');
+    state.dms = {};
+    (r.dms || []).forEach(function (d) { if (d && d.id) state.dms[d.id] = d; });
+    events.emit('db:remote', { scope: 'dm-list' });
+    return getDms();
+  }
+  async function openDm(otherId) {
+    const r = await api('POST', '/api/dms', { userId: otherId });
+    if (r.dm) state.dms[r.dm.id] = r.dm;
+    if (r.dm && r.messages) {
+      state.dmMessages[r.dm.id] = r.messages;
+      state.dmLoaded[r.dm.id] = true;
+    }
+    return r.dm;
+  }
+  async function ensureDm(dmId) {
+    if (!dmId) return null;
+    if (state.dmLoaded[dmId]) return state.dms[dmId] || null;
+    const r = await api('GET', '/api/dms/' + encodeURIComponent(dmId) + '/messages');
+    if (r.dm) state.dms[r.dm.id] = r.dm;
+    state.dmMessages[dmId] = r.messages || [];
+    state.dmLoaded[dmId] = true;
+    return state.dms[dmId] || r.dm || null;
+  }
+  function touchDmMeta(dmId, message, mine) {
+    const dm = state.dms[dmId];
+    if (!dm) return;
+    if (message) {
+      dm.lastMessage = { id: message.id, authorId: message.authorId, content: message.content, createdAt: message.createdAt };
+      if (message.attachment) dm.lastMessage.attachment = { name: message.attachment.name || 'file', type: message.attachment.type || '' };
+    }
+    dm.updatedAt = Date.now();
+    if (mine === false) dm.unread = (dm.unread || 0) + 1;
+  }
+  async function dmSend(dmId, data) {
+    data = data || {};
+    const content = String(data.content || '').trim();
+    if (!content && !data.attachment) throw new Error('پیام خالی است.');
+    if (content.length > 2000) throw new Error('پیام خیلی طولانی است (حداکثر ۲۰۰۰ نویسه).');
+    const r = await api('POST', '/api/dms/' + encodeURIComponent(dmId) + '/messages', {
+      id: U.uid('m'), content: content, replyTo: data.replyTo || null, attachment: data.attachment || null
+    });
+    if (r.message) {
+      upsertDmMessage(r.message);
+      touchDmMeta(dmId, r.message, true);
+    }
+    return r.message;
+  }
+  async function dmEdit(dmId, msgId, content) {
+    content = String(content || '').trim();
+    if (!content) throw new Error('متن پیام نمی‌تواند خالی باشد.');
+    const r = await api('PATCH', '/api/dms/' + encodeURIComponent(dmId) + '/messages/' + encodeURIComponent(msgId), { content: content });
+    if (r.message) upsertDmMessage(r.message);
+    return r.message;
+  }
+  async function dmDelete(dmId, msgId) {
+    await api('DELETE', '/api/dms/' + encodeURIComponent(dmId) + '/messages/' + encodeURIComponent(msgId));
+    removeDmMessage(dmId, msgId);
+  }
+  async function dmToggleReaction(dmId, msgId, userId, emoji) {
+    const cur = getDmMessage(dmId, msgId);
+    const list = cur && cur.reactions && cur.reactions[emoji] ? cur.reactions[emoji] : [];
+    const active = list.indexOf(userId) === -1;
+    const r = await api('POST', '/api/dms/' + encodeURIComponent(dmId) + '/messages/' + encodeURIComponent(msgId) + '/reactions', { emoji: emoji, active: active });
+    if (r.message) upsertDmMessage(r.message);
+    return r.message;
+  }
+  function dmMarkRead(dmId) {
+    if (!dmId) return;
+    const dm = state.dms[dmId];
+    if (dm) dm.unread = 0;
+    api('POST', '/api/dms/' + encodeURIComponent(dmId) + '/read', {}).catch(function () { /* ignore */ });
+  }
+
   // ---------------- tracks ----------------
   function getTracks(groupId) { return state.tracks[groupId] || []; }
 
@@ -721,6 +862,26 @@
   function applyRemote(ev) {
     if (!ev) return;
     const scope = ev.scope;
+    if (scope === 'dm') {
+      const dmId = ev.dmId;
+      if (!dmId) return;
+      if (ev.kind === 'delete') removeDmMessage(dmId, ev.messageId);
+      else if (ev.message && state.dmLoaded[dmId]) upsertDmMessage(ev.message);
+      const dm = state.dms[dmId];
+      const me = state.me;
+      if (ev.kind === 'new' && ev.message && me && ev.message.authorId !== me.id) {
+        const appState = MR.app && MR.app.state;
+        const active = document.visibilityState !== 'hidden' && appState && appState.view === 'dm' && appState.dmId === dmId;
+        if (dm) touchDmMeta(dmId, ev.message, active ? true : false);
+      } else if (dm) {
+        touchDmMeta(dmId, ev.message || null, true);
+      }
+      if (!state.dms[dmId] && ev.kind === 'new') {
+        refreshDms().catch(function () { /* ignore */ });
+      }
+      events.emit('db:remote', ev);
+      return;
+    }
     if (scope === 'messages') {
       if (ev.kind === 'delete') removeMessage(ev.channelId, ev.messageId);
       else upsertMessage(ev.message);
@@ -879,6 +1040,10 @@
     createPlaylist: createPlaylist, updatePlaylist: updatePlaylist, deletePlaylist: deletePlaylist,
     addTrackToPlaylist: addTrackToPlaylist, removeTrackFromPlaylist: removeTrackFromPlaylist,
     getReads: getReads, markRead: markRead, getUnread: getUnread, getGroupUnread: getGroupUnread,
+    getDms: getDms, getDm: getDm, dmUnreadTotal: dmUnreadTotal, searchUsers: searchUsers, searchUsersRemote: searchUsersRemote,
+    openDm: openDm, ensureDm: ensureDm, isDmLoaded: isDmLoaded, refreshDms: refreshDms,
+    getDmMessages: getDmMessages, getDmMessage: getDmMessage,
+    dmSend: dmSend, dmEdit: dmEdit, dmDelete: dmDelete, dmToggleReaction: dmToggleReaction, dmMarkRead: dmMarkRead,
     getFavs: getFavs, toggleFav: toggleFav,
     getLive: getLive, setLive: setLive, claimLive: claimLive, setLiveController: setLiveController, endLive: endLive, activeLives: activeLives,
     wsSend: wsSend, isSocketOpen: wsOpen, sendBus: sendBus, makeInviteCode: makeInviteCode, uploadFile: uploadFile,
