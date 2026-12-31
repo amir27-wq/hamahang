@@ -7,6 +7,46 @@
   const CHAT_TTL = 5 * 60 * 1000;
   const AUDIO_PREF_KEY = 'hamahang_meet_audio_v1';
 
+  // سرورهای ICE: چند STUN + TURNهای رایگان تا وقتی اتصال مستقیم بین دو شبکه ممکن نیست، صدا از مسیر رله رد شود
+  const ICE_SERVERS = [
+    { urls: 'stun:stun.l.google.com:19302' },
+    { urls: 'stun:stun1.l.google.com:19302' },
+    { urls: 'stun:stun2.l.google.com:19302' },
+    { urls: 'stun:stun3.l.google.com:19302' },
+    { urls: 'stun:stun.cloudflare.com:3478' },
+    { urls: 'turn:openrelay.metered.ca:80', username: 'openrelayproject', credential: 'openrelayproject' },
+    { urls: 'turn:openrelay.metered.ca:443', username: 'openrelayproject', credential: 'openrelayproject' },
+    { urls: 'turn:openrelay.metered.ca:443?transport=tcp', username: 'openrelayproject', credential: 'openrelayproject' },
+    { urls: 'turns:openrelay.metered.ca:443?transport=tcp', username: 'openrelayproject', credential: 'openrelayproject' }
+  ];
+
+  // ساخت خودکار اعتبارنامهٔ TURN با static auth (کلید عمومی Open Relay) در کنار لیست بالا
+  function buildIceServers() {
+    return Promise.resolve().then(function () {
+      if (!window.crypto || !crypto.subtle || typeof TextEncoder === 'undefined') return ST.iceServers;
+      const secret = 'openrelayprojectsecret';
+      const ts = Math.floor(Date.now() / 1000) + 12 * 3600;
+      const username = ts + ':hamahang';
+      const enc = new TextEncoder();
+      return crypto.subtle.importKey('raw', enc.encode(secret), { name: 'HMAC', hash: 'SHA-1' }, false, ['sign'])
+        .then(function (key) { return crypto.subtle.sign('HMAC', key, enc.encode(username)); })
+        .then(function (sig) {
+          let bin = '';
+          new Uint8Array(sig).forEach(function (b) { bin += String.fromCharCode(b); });
+          const credential = btoa(bin);
+          const list = ICE_SERVERS.slice();
+          list.push({ urls: 'turn:staticauth.openrelay.metered.ca:80', username: username, credential: credential });
+          list.push({ urls: 'turn:staticauth.openrelay.metered.ca:443', username: username, credential: credential });
+          list.push({ urls: 'turn:staticauth.openrelay.metered.ca:443?transport=tcp', username: username, credential: credential });
+          ST.iceServers = list;
+          return list;
+        });
+    }).catch(function () { return ST.iceServers; });
+  }
+  function currentIceServers() {
+    return (ST.iceServers && ST.iceServers.length) ? ST.iceServers : ICE_SERVERS;
+  }
+
   const ST = {
     joined: false,
     room: null,
@@ -33,6 +73,9 @@
     peers: {},
     peerPrefs: {},
     knownPeers: {},
+    peerRetries: {},
+    peerSeen: {},
+    iceServers: null,
     micRequests: {},
     settings: { micMode: 'open' },
     panel: 'people',
@@ -758,6 +801,8 @@
     ST.rejoining = false;
     clearTimeout(ST.dropTimer);
     ST.knownPeers = {};
+    ST.peerRetries = {};
+    ST.peerSeen = {};
     (m.room.participants || []).forEach(function (p) { if (p.userId !== ST.selfId) ST.knownPeers[p.userId] = true; });
     ST.micRequests = {};
     ST.micOn = false; ST.camOn = false; ST.sharing = false; ST.hand = false; ST.pendingMicReq = false;
@@ -772,6 +817,7 @@
     unlockAudio();
     playTone('join');
     startTimers();
+    buildIceServers();
     send({ t: 'meet:heartbeat' });
     U.toast('وارد جلسهٔ «' + ST.room.title + '» شدی.', 'success');
     if (MR.app && MR.app.refreshChrome) MR.app.refreshChrome();
@@ -835,8 +881,9 @@
     let pc;
     try {
       pc = new RTCPeerConnection({
-        iceServers: [{ urls: 'stun:stun.l.google.com:19302' }, { urls: 'stun:stun1.l.google.com:19302' }],
-        bundlePolicy: 'max-bundle'
+        iceServers: currentIceServers(),
+        bundlePolicy: 'max-bundle',
+        iceCandidatePoolSize: 2
       });
     } catch (e) { return null; }
     const pref = peerPref(uid);
@@ -883,7 +930,19 @@
       }
     };
     pc.onconnectionstatechange = function () {
-      if (pc.connectionState === 'failed') { try { closePeer(uid); } catch (e) { /* ignore */ } }
+      const cs = pc.connectionState;
+      if (cs === 'connected') {
+        peer.connectedAt = Date.now();
+        peer.stuckSince = 0;
+        ST.peerRetries[uid] = 0;
+        return;
+      }
+      if (cs === 'failed') { schedulePeerRetry(peer); return; }
+      if (cs === 'disconnected') {
+        setTimeout(function () {
+          if (ST.peers[uid] === peer && peer.pc && peer.pc.connectionState === 'disconnected') schedulePeerRetry(peer);
+        }, 3500);
+      }
     };
     attachLocalTracks(peer);
     return peer;
@@ -1074,17 +1133,86 @@
     scheduleRender();
   }
 
+  // اگر اتصال به عضو دیگر برقرار نشد یا قطع شد، دوباره تلاش می‌شود تا صدا وصل شود
+  function schedulePeerRetry(peer) {
+    if (!peer || !peer.userId) return;
+    const uid = peer.userId;
+    if (!ST.joined || !participantById(uid)) return;
+    if (ST.peers[uid] !== peer) return;
+    const tries = (ST.peerRetries[uid] || 0) + 1;
+    ST.peerRetries[uid] = tries;
+    if (tries > 8) return;
+    const delay = Math.min(6000, 800 * tries);
+    const iAmInitiator = String(ST.selfId) < String(uid);
+    setTimeout(function () {
+      if (!ST.joined || !participantById(uid)) return;
+      const cur = ST.peers[uid];
+      if (cur && cur.pc && cur.pc.connectionState === 'connected') return;
+      if (iAmInitiator) {
+        if (cur && cur.pc && cur.pc.connectionState === 'connected') return;
+        closePeer(uid);
+        if (!ST.peers[uid]) startPeerAsOfferer(uid);
+      } else {
+        if (cur && cur.pc && cur.pc.connectionState === 'connected') return;
+        closePeer(uid);
+        send({ t: 'rtc:signal', to: uid, data: { type: 'need-offer' } });
+      }
+    }, delay);
+  }
+
+  // عضوهایی که در جلسه هستند ولی هنوز اتصالشان برقرار نشده را دوباره وصل می‌کند
+  function checkPeerConnections() {
+    if (!ST.joined || !ST.room) return;
+    const now = Date.now();
+    (ST.room.participants || []).forEach(function (p) {
+      const uid = p.userId;
+      if (!uid || uid === ST.selfId) return;
+      const peer = ST.peers[uid];
+      if (!peer || !peer.pc) {
+        if (!ST.peerSeen[uid]) ST.peerSeen[uid] = now;
+        // اگر بعد از چند ثانیه هنوز هیچ پیشنهادی نرسیده، طرف با شناسهٔ کوچکتر خودش شروع می‌کند
+        if (String(ST.selfId) < String(uid) && now - ST.peerSeen[uid] > 5000 && (ST.peerRetries[uid] || 0) < 6) {
+          ST.peerRetries[uid] = (ST.peerRetries[uid] || 0) + 1;
+          startPeerAsOfferer(uid);
+        }
+        return;
+      }
+      ST.peerSeen[uid] = 0;
+      const cs = peer.pc.connectionState;
+      if (cs === 'connected') { peer.stuckSince = 0; ST.peerRetries[uid] = 0; return; }
+      if (!peer.stuckSince) peer.stuckSince = now;
+      const iAmInitiator = String(ST.selfId) < String(uid);
+      if (now - peer.stuckSince > (iAmInitiator ? 12000 : 15000)) {
+        peer.stuckSince = now;
+        schedulePeerRetry(peer);
+      }
+    });
+  }
+
   async function handleSignal(m) {
     if (!m || !ST.joined || !ST.room || !m.from || m.from === ST.selfId) return;
     if (!participantById(m.from)) return;
     const d = m.data || {};
     if (d.type === 'bye') { closePeer(m.from); return; }
+    if (d.type === 'need-offer') {
+      const cur = ST.peers[m.from];
+      if (cur && cur.pc && cur.pc.connectionState === 'connected') return;
+      if (cur) closePeer(m.from);
+      startPeerAsOfferer(m.from);
+      return;
+    }
     if (d.type === 'offer') {
       let peer = ST.peers[m.from];
+      if (peer && peer.pc && peer.pc.connectionState !== 'connected' && peer.pc.signalingState === 'stable') {
+        // اتصال قبلی برقرار نشده بود؛ از نو به‌عنوان پاسخ‌دهنده شروع کن
+        closePeer(m.from);
+        peer = null;
+      }
       if (!peer) peer = createPeer(m.from, false);
       if (!peer) return;
       try {
-        await ensureMeetAudio();
+        // باز کردن AudioContext نباید مسدودکنندهٔ پاسخ به offer باشد
+        ensureMeetAudio().catch(function () { /* ignore */ });
         await peer.pc.setRemoteDescription(new RTCSessionDescription(d.sdp));
         bindTransceivers(peer);
         flushIce(peer);
@@ -1351,6 +1479,7 @@
     qTick++;
     if (qTick % 3 === 0) evaluateQuality();
     if (qTick % 2 === 1) checkPeerPlayback();
+    if (qTick % 2 === 0) checkPeerConnections();
     if (ST.room && ST.room.chat) {
       const cutoff = Date.now() - CHAT_TTL;
       const before = ST.room.chat.length;
@@ -1399,6 +1528,8 @@
     ST.joined = false;
     ST.room = null;
     ST.knownPeers = {};
+    ST.peerRetries = {};
+    ST.peerSeen = {};
     ST.micOn = false; ST.camOn = false; ST.sharing = false; ST.hand = false;
     ST.pendingMicReq = false;
     ST.micRequests = {};
@@ -1668,6 +1799,8 @@
     try { cleanupMedia(); } catch (e) { /* ignore */ }
     ST.peers = {};
     ST.knownPeers = {};
+    ST.peerRetries = {};
+    ST.peerSeen = {};
     ST.micOn = false; ST.camOn = false; ST.sharing = false; ST.hand = false;
     audioSink();
     scheduleRender();
