@@ -651,20 +651,25 @@
           else g2.value = agcValue;
         } catch (e) { /* ignore */ }
       }
-      // بررسی زنده بودن مسیر پردازش: ترک خروجی باید صدای واقعی داشته باشد تا فرستاده شود،
-      // وگرنه ترک خام میکروفون می‌رود تا صدا همیشه برسد
-      if (ST.micOn && p.destAn) {
-        const destRms = rmsOf(p.destAn);
-        if (!p.useProcessed) {
-          if (localRms > 0.05 && destRms > 0.012) {
-            p.goodTicks = (p.goodTicks || 0) + 1;
-            if (p.goodTicks >= 3) { p.useProcessed = true; p.badTicks = 0; ensurePipelineTrack(); }
-          } else p.goodTicks = 0;
-        } else {
-          if (localRms > 0.05 && destRms < 0.003) {
-            p.badTicks = (p.badTicks || 0) + 1;
-            if (p.badTicks >= 4) { p.useProcessed = false; p.goodTicks = 0; ensurePipelineTrack(); }
-          } else p.badTicks = 0;
+      // بررسی زنده بودن مسیر پردازش: اگر خروجی پردازش‌شده (گین/دنویز/بوست) واقعاً صدا نداشت،
+      // ترک خام میکروفون فرستاده می‌شود تا صدا قطع نشود
+      if (ST.micOn && p.outAn && !p.forceRaw) {
+        const gainAmt = ST.micGain * (ST.micBoost ? 1.8 : 1);
+        if (ctx && ctx.state === 'running' && gainAmt > 0.05) {
+          const outRms = rmsOf(p.outAn);
+          if (localRms > 0.04 && outRms < 0.0015) {
+            p.deadTicks = (p.deadTicks || 0) + 1;
+            if (p.deadTicks >= 5) {
+              p.forceRaw = true;
+              ensurePipelineTrack();
+              if (ST.relayCap) {
+                destroyRelayCapture();
+                if (Object.keys(ST.relayPeers).length) ensureRelayCapture();
+              }
+            }
+          } else if (outRms > 0.004 || localRms < 0.02) {
+            p.deadTicks = 0;
+          }
         }
       }
     }
@@ -1078,7 +1083,9 @@
     ST.relayCap = null;
     ST.relayAcc = null;
     if (!rc) return;
-    try { rc.proc.onaudioprocess = null; rc.proc.disconnect(); } catch (e) { /* ignore */ }
+    try { rc.proc.onaudioprocess = null; } catch (e) { /* ignore */ }
+    try { if (rc.srcNode) rc.srcNode.disconnect(rc.proc); } catch (e) { /* ignore */ }
+    try { rc.proc.disconnect(); } catch (e) { /* ignore */ }
     try { rc.mute.disconnect(); } catch (e) { /* ignore */ }
   }
 
@@ -1117,10 +1124,12 @@
           targets.forEach(function (u) { send({ t: 'meet:relay', to: u, data: b64 }); });
         } catch (e) { ST.relayAcc = new Int16Array(0); }
       };
-      p.src.connect(proc);
+      // صدای رله هم از خروجی پردازش‌شده گرفته می‌شود تا گین/دنویز/بوست روی آن هم اعمال شود
+      const srcNode = p.forceRaw ? p.src : (p.gain || p.src);
+      srcNode.connect(proc);
       proc.connect(mute);
       mute.connect(ctx.destination);
-      ST.relayCap = { proc: proc, mute: mute };
+      ST.relayCap = { proc: proc, mute: mute, srcNode: srcNode };
     } catch (e) {
       ST.relayCap = null;
     }
@@ -1534,9 +1543,9 @@
     const p = ST.micPipeline;
     if (!p) return null;
     const ctx = ST.audioCtx;
-    // پیش‌فرض: ترک خام میکروفون (مطمئن‌ترین راه برای رسیدن صدا به بقیه)؛
-    // فقط وقتی مسیر پردازش‌شده با حلقهٔ برگشتی تأیید شد از آن استفاده می‌شود
-    if (p.useProcessed && ctx && ctx.state === 'running' && p.destTrack) return p.destTrack;
+    // مسیر پردازش‌شده (گین میکروفون، حذف نویز، Voice Boost، بهبود کیفیت) پیش‌فرض فرستاده می‌شود؛
+    // فقط اگر خروجی آن واقعاً ساکت بود، ترک خام میکروفون جایگزین می‌شود
+    if (!p.forceRaw && ctx && ctx.state === 'running' && p.destTrack) return p.destTrack;
     return p.rawTrack || p.destTrack;
   }
 
@@ -1597,21 +1606,17 @@
     const destTrack = dest.stream.getAudioTracks()[0];
     // اتصال ساکت به خروجی تا موتور صدا همیشه گراف را پردازش کند
     const silent = ctx.createGain(); silent.gain.value = 0;
+    // آنالایزر خروجی پردازش برای اطمینان از زنده بودن صدا
+    const outAn = ctx.createAnalyser(); outAn.fftSize = 256; outAn.smoothingTimeConstant = 0.6;
     src.connect(an);
     src.connect(hp); hp.connect(lp); lp.connect(gate); gate.connect(agc); agc.connect(comp); comp.connect(presence); presence.connect(shelf); shelf.connect(gain);
     gain.connect(dest);
+    gain.connect(outAn);
     gain.connect(silent); silent.connect(ctx.destination);
-    // حلقهٔ برگشتی روی خودِ ترک خروجی: نشان می‌دهد مسیر پردازش واقعاً صدا تولید می‌کند یا نه
-    let destSrc = null, destAn = null;
-    try {
-      destSrc = ctx.createMediaStreamSource(dest.stream);
-      destAn = ctx.createAnalyser(); destAn.fftSize = 256; destAn.smoothingTimeConstant = 0.6;
-      destSrc.connect(destAn);
-    } catch (e) { destSrc = null; destAn = null; }
     const rawTrack = raw.getAudioTracks()[0] || null;
     gateOpenUntil = 0;
     agcValue = 1;
-    ST.micPipeline = { src: src, hp: hp, lp: lp, gate: gate, agc: agc, an: an, comp: comp, presence: presence, shelf: shelf, gain: gain, dest: dest, destSrc: destSrc, destAn: destAn, silent: silent, useProcessed: false, goodTicks: 0, badTicks: 0, rawTrack: rawTrack, destTrack: destTrack, track: null };
+    ST.micPipeline = { src: src, hp: hp, lp: lp, gate: gate, agc: agc, an: an, comp: comp, presence: presence, shelf: shelf, gain: gain, dest: dest, outAn: outAn, destAn: null, silent: silent, forceRaw: false, deadTicks: 0, rawTrack: rawTrack, destTrack: destTrack, track: null };
     ST.micPipeline.track = pickMicTrack();
     return ST.micPipeline;
   }

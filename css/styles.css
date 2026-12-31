@@ -2104,3 +2104,40 @@ body.gaming-mode .pm-user-row, body.gaming-mode .pm-dm-card { background: rgba(2
   .pm-list-scroll { padding: 12px 11px 26px; }
   .pm-user-row .btn { width: 100%; justify-content: center; }
 }
+
+/* ==========================================================================
+   v10 — sidebar footer responsive + in-site notifications
+   ========================================================================== */
+/* فوتر نوار کناری: اگر جا کم بود دکمه‌ها به ردیف دوم می‌روند تا آواتار و نام کاربر فشرده/خراب نشود */
+.sidebar-foot { flex-wrap: wrap; justify-content: space-between; row-gap: 5px; }
+.sidebar-foot .user-chip { flex: 1 1 140px; min-width: 0; }
+.sidebar-foot .user-chip .avatar { flex-shrink: 0; }
+.sidebar-foot .icon-btn { flex: 0 0 auto; width: 30px; height: 30px; }
+@media (max-width: 380px) {
+  .sidebar-foot .icon-btn { width: 28px; height: 28px; }
+}
+
+/* اعلان داخل سایت */
+.site-notify-root {
+  position: fixed; top: calc(12px + env(safe-area-inset-top)); left: 50%; transform: translateX(-50%);
+  z-index: 9999; display: flex; flex-direction: column; gap: 8px;
+  width: min(380px, calc(100vw - 20px)); pointer-events: none; direction: rtl;
+}
+.site-notify {
+  pointer-events: auto; display: flex; align-items: flex-start; gap: 10px; text-align: right; cursor: pointer;
+  background: rgba(18, 20, 40, .94); border: 1px solid var(--glass-line); border-radius: 16px; padding: 10px 12px;
+  box-shadow: 0 18px 50px rgba(0, 0, 0, .5), inset 0 1px 0 rgba(255, 255, 255, .2);
+  color: #fff; animation: siteNotifyIn .25s ease;
+}
+.site-notify.out { opacity: 0; transform: translateY(-8px); transition: opacity .25s, transform .25s; }
+.site-notify-ico {
+  width: 36px; height: 36px; border-radius: 11px; display: grid; place-items: center; flex-shrink: 0;
+  background: linear-gradient(135deg, #0a84ff, #5e5ce6); font-size: 17px; box-shadow: inset 0 1px 0 rgba(255, 255, 255, .35);
+}
+.site-notify-main { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 2px; }
+.site-notify-title { font-weight: 700; font-size: 13px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.site-notify-body { font-size: 12px; color: var(--muted); line-height: 1.7; overflow: hidden; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; }
+.site-notify-x { background: transparent; border: none; color: var(--muted); width: 26px; height: 26px; border-radius: 8px; display: grid; place-items: center; flex-shrink: 0; cursor: pointer; }
+.site-notify-x:hover { background: rgba(255, 255, 255, .14); color: #fff; }
+@keyframes siteNotifyIn { from { opacity: 0; transform: translateY(-10px) scale(.97); } to { opacity: 1; transform: none; } }
+body.gaming-mode .site-notify { animation: none; box-shadow: 0 6px 18px rgba(0, 0, 0, .5); }
