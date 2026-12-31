@@ -1170,6 +1170,7 @@ function cleanLiveSession(stageId, userId, session) {
     hostId: userId,
     hostName: u ? u.display_name : (session.hostName || 'میزبان'),
     hostAvatar: { emoji: u ? u.avatar_emoji : '🎧', color: u ? u.color : '#5865F2' },
+    controllerId: safeId(session.controllerId || userId, 'u'),
     track,
     queue: Array.isArray(session.queue) ? session.queue.map(String).slice(0, 200) : [track.id],
     index: Number(session.index) || 0,
@@ -1182,18 +1183,59 @@ function cleanLiveSession(stageId, userId, session) {
 function setLive(userId, stageId, session) {
   const clean = cleanLiveSession(stageId, userId, session || {});
   const row = sqlite.prepare('SELECT * FROM lives WHERE stage_id = ?').get(stageId);
+  let existing = null;
   if (row && now() - row.updated_at <= LIVE_STALE) {
-    let existing = null;
     try { existing = JSON.parse(row.session); } catch (e) { existing = null; }
-    if (existing && existing.hostId && existing.hostId !== userId) {
-      throw err((existing.hostName || 'یک عضو دیگر') + ' همین حالا در حال پخش زنده است.', 409);
+  }
+  if (existing && existing.id !== clean.id) {
+    // یک اجرای دیگر هنوز فعال است؛ فقط کنترل‌کنندهٔ آن می‌تواند به‌روزرسانی بفرستد
+    const controller = existing.controllerId || existing.hostId;
+    if (controller && controller !== userId) {
+      const e = err((existing.hostName || 'یک عضو دیگر') + ' همین حالا در حال پخش زنده است.', 409);
+      e.quiet = true;
+      throw e;
     }
   }
+  if (existing && existing.id === clean.id) {
+    // به‌روزرسانی همان اجرا: فقط کسی که کنترل پخش را دارد می‌تواند وضعیت را عوض کند
+    const controller = existing.controllerId || existing.hostId;
+    if (controller && controller !== userId) {
+      const e = err('کنترل پخش دست عضو دیگری است.', 409);
+      e.quiet = true;
+      throw e;
+    }
+    clean.id = existing.id;
+    clean.hostId = existing.hostId;
+    clean.hostName = existing.hostName || clean.hostName;
+    clean.hostAvatar = existing.hostAvatar || clean.hostAvatar;
+    clean.controllerId = existing.controllerId || existing.hostId;
+  }
+  if (!clean.controllerId) clean.controllerId = clean.hostId;
   sqlite.prepare(
     'INSERT INTO lives (stage_id, session, updated_at) VALUES (?, ?, ?) ON CONFLICT(stage_id) DO UPDATE SET session = excluded.session, updated_at = excluded.updated_at'
   ).run(stageId, JSON.stringify(clean), clean.updatedAt);
   bus.emit('live:update', { stageId, groupId: clean.groupId, session: clean });
   return clean;
+}
+
+// واگذاری کنترل پخش به عضو دیگر استیج
+function setLiveController(stageId, actorId, targetId) {
+  const c = channelRow(stageId);
+  if (!c || c.type !== 'stage') throw err('استیج پیدا نشد.', 404);
+  if (!isMember(c.group_id, actorId)) throw err('تو عضو این گروه نیستی.', 403);
+  const row = sqlite.prepare('SELECT * FROM lives WHERE stage_id = ?').get(stageId);
+  if (!row || now() - row.updated_at > LIVE_STALE) throw err('اجرای زنده‌ای در جریان نیست.', 404);
+  let session = null;
+  try { session = JSON.parse(row.session); } catch (e) { session = null; }
+  if (!session) throw err('اجرای زنده‌ای در جریان نیست.', 404);
+  const controller = session.controllerId || session.hostId;
+  if (actorId !== controller) throw err('فقط کسی که الان کنترل پخش را دارد می‌تواند آن را واگذار کند.', 403);
+  if (!isMember(c.group_id, targetId)) throw err('این کاربر عضو گروه نیست.', 404);
+  session.controllerId = targetId;
+  session.updatedAt = now();
+  sqlite.prepare('UPDATE lives SET session = ?, updated_at = ? WHERE stage_id = ?').run(JSON.stringify(session), session.updatedAt, stageId);
+  bus.emit('live:update', { stageId, groupId: c.group_id, session });
+  return session;
 }
 
 function endLive(userId, stageId) {
@@ -1322,6 +1364,6 @@ module.exports = {
   saveBlob, blobRow, blobPath, removeBlobFile,
   readsFor, markRead, favsFor, setFav,
   bootstrap, groupData, unreadFor,
-  setLive, endLive, liveMap, pruneLives,
+  setLive, endLive, setLiveController, liveMap, pruneLives,
   allUsers
 };

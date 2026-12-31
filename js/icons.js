@@ -56,7 +56,12 @@
     hand: '<path d="M18 11V6a2 2 0 0 0-4 0v5M14 10V4a2 2 0 0 0-4 0v6M10 10.5V6a2 2 0 0 0-4 0v8"/><path d="M18 8a2 2 0 0 1 4 0v6a8 8 0 0 1-8 8h-2c-2.5 0-4.5-1-6-3l-3.5-5.5a2 2 0 0 1 3.2-2.3L8 14"/>',
     headphonesOff: '<path d="M4 14v-2a8 8 0 0 1 3-6.2M12 4a8 8 0 0 1 8 8v2"/><rect x="2" y="14" width="5" height="7" rx="2"/><rect x="17" y="14" width="5" height="7" rx="2"/><path d="m3 3 18 18"/>',
     clock: '<circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/>',
-    disc: '<circle cx="12" cy="12" r="9"/><circle cx="12" cy="12" r="2.5"/><path d="M12 3v3M12 18v3M3 12h3M18 12h3"/>'
+    disc: '<circle cx="12" cy="12" r="9"/><circle cx="12" cy="12" r="2.5"/><path d="M12 3v3M12 18v3M3 12h3M18 12h3"/>',
+    micOff: '<path d="M9 9v-2a3 3 0 0 1 6 0v4M9 11v1a3 3 0 0 0 5.1 2.1"/><path d="M5 10a7 7 0 0 0 11.3 5.5M19 10v1a7 7 0 0 1-.6 2.8M12 17v5M8 22h8"/><path d="m3 3 18 18"/>',
+    video: '<rect x="2" y="6" width="13" height="12" rx="3"/><path d="m15 10 6-3v10l-6-3z"/>',
+    videoOff: '<path d="M10.5 6H12a3 3 0 0 1 3 3v1.5M15 13.5V15a3 3 0 0 1-3 3H5a3 3 0 0 1-3-3V9a3 3 0 0 1 3-3M21 7v10l-6-3"/><path d="m2 2 20 20"/>',
+    screen: '<rect x="2" y="4" width="20" height="13" rx="2.5"/><path d="M8 21h8M12 17v4"/>',
+    screenOff: '<path d="M3.5 4.5A2.5 2.5 0 0 1 4.5 4H19.5A2.5 2.5 0 0 1 22 6.5v8a2.5 2.5 0 0 1-2.5 2.5H9M2 6v8.5A2.5 2.5 0 0 0 4.5 17H6M8 21h8M12 17v4"/><path d="m2 2 20 20"/>'
   };
 
   MR.icon = function (name, size, cls) {

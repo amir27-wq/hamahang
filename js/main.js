@@ -107,6 +107,7 @@
   // =========================================================================
   function renderMain() {
     if (st.view === 'home') { MR.shell.renderHome(); return; }
+    if (st.view === 'didar') { if (MR.meet && MR.meet.renderView) MR.meet.renderView(); return; }
     const g = curGroup();
     if (!g) { MR.shell.renderHome(); return; }
     if (st.channelKey === 'library') { MR.library.renderView(); return; }
@@ -173,6 +174,7 @@
   }
 
   async function navigate(groupId, channelKey) {
+    if (st.view === 'didar' && MR.meet && MR.meet.isInRoom && MR.meet.isInRoom()) MR.meet.leaveRoom();
     const uid = db.currentUserId();
     let g = db.getGroup(groupId);
     if (!uid || !g || !g.members[uid]) { U.toast('گروه پیدا نشد یا عضو آن نیستی.', 'error'); return; }
@@ -212,6 +214,7 @@
   }
 
   function goHome() {
+    if (st.view === 'didar' && MR.meet && MR.meet.isInRoom && MR.meet.isInRoom()) MR.meet.leaveRoom();
     st.view = 'home';
     st.groupId = null;
     st.channelKey = null;
@@ -223,6 +226,18 @@
     st.mentionOptions = [];
     st.queueOpen = false;
     st.typingUsers = {};
+    closeMobileDrawers();
+    app._presenceSig = presenceSignature();
+    renderAll();
+  }
+
+  function goDidar() {
+    if (st.view === 'didar') { closeMobileDrawers(); return; }
+    st.view = 'didar';
+    st.groupId = null;
+    st.channelKey = null;
+    st.replyTo = null; st.editingId = null; st.editDraft = ''; st.pendingAttachment = null;
+    st.mentionQuery = null; st.mentionOptions = []; st.queueOpen = false; st.typingUsers = {};
     closeMobileDrawers();
     app._presenceSig = presenceSignature();
     renderAll();
@@ -384,6 +399,7 @@
   }
 
   function logout() {
+    try { if (MR.meet && MR.meet.leaveRoom) MR.meet.leaveRoom({ silent: true }); } catch (e) { /* ignore */ }
     try { MR.player.shutdown(); } catch (e) { /* ignore */ }
     db.setSession(null);
     st.view = 'home'; st.groupId = null; st.channelKey = null;
@@ -529,6 +545,7 @@
   // ACTIONS (player, drawers)
   // =========================================================================
   actions['player-toggle'] = function () { MR.player.toggle(); };
+  actions['player-boost'] = function () { MR.player.toggleBoost(); };
   actions['player-retry'] = function () { MR.player.retryPlay(); };
   actions['player-prev'] = function () { MR.player.prev(); };
   actions['player-next'] = function () { MR.player.next(); };
@@ -770,6 +787,7 @@
     isNarrow: isNarrow,
     navigate: navigate,
     goHome: goHome,
+    goDidar: goDidar,
     refreshAll: refreshAll,
     refreshChrome: refreshChrome,
     refreshView: refreshView,

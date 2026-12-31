@@ -35,6 +35,7 @@
     const groups = db.userGroups(uid);
     let html = '';
     html += '<button type="button" class="rail-btn rail-home ' + (st.view === 'home' ? 'active' : '') + '" data-action="go-home" data-tip="خانه و کاوش" aria-label="خانه">' + icon('home', 22) + '</button>';
+    html += '<button type="button" class="rail-btn rail-didar ' + (st.view === 'didar' ? 'active' : '') + '" data-action="go-didar" data-tip="دیدار — تماس تصویری و اشتراک صفحه" aria-label="دیدار">' + icon('video', 22) + '</button>';
     html += '<div class="rail-sep"></div>';
     groups.forEach(function (g) {
       const active = st.view === 'group' && st.groupId === g.id;
@@ -92,6 +93,7 @@
       html += '<div class="sidebar-scroll">';
       html += '<div class="side-section"><div class="side-label">میان‌برها</div>' +
         '<button type="button" class="channel ' + (st.view === 'home' ? 'selected' : '') + '" data-action="go-home">' + icon('compass', 18, 'ch-ico') + '<span class="ch-name">کاوش گروه‌ها</span></button>' +
+        '<button type="button" class="channel ' + (st.view === 'didar' ? 'selected' : '') + '" data-action="go-didar">' + icon('video', 18, 'ch-ico') + '<span class="ch-name">دیدار — تماس تصویری</span></button>' +
         '<button type="button" class="channel" data-action="open-create-group">' + icon('plus', 18, 'ch-ico') + '<span class="ch-name">ساخت گروه جدید</span></button>' +
         '<button type="button" class="channel" data-action="open-join-code">' + icon('invite', 18, 'ch-ico') + '<span class="ch-name">ورود با کد دعوت</span></button>' +
         '</div>';
@@ -442,6 +444,7 @@
       html += '<button type="button" class="pd-btn" data-action="disconnect-stage" title="قطع از استیج">' + icon('leave', 18) + '</button>';
     }
     if (cur) {
+      html += '<button type="button" class="pd-btn pd-boost optional ' + (st.boost ? 'active' : '') + '" data-action="player-boost" title="تقویت صدای آهنگ (Sound Boost ×1.8)">BOOST</button>';
       html += '<button type="button" class="pd-btn ' + (s.queueOpen ? 'active' : '') + '" data-action="toggle-queue" title="صف پخش">' + icon('list', 18) + '</button>';
       html += '<button type="button" class="pd-btn pd-fav optional ' + (st.favorite ? 'active' : '') + '" data-action="toggle-favorite" title="علاقه‌مندی">' + icon('heart', 17) + '</button>';
     }

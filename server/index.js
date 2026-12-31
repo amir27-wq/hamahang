@@ -275,6 +275,10 @@ api.delete('/stages/:sid/live', h((req) => {
   return { ok: true };
 }));
 
+api.post('/stages/:sid/controller', h((req) => ({
+  session: store.setLiveController(req.params.sid, userId(req), String((req.body || {}).userId || ''))
+})));
+
 api.get('/health', h(() => ({ ok: true, time: Date.now() })));
 
 api.post('/upload', (req, res, next) => {
@@ -461,6 +465,251 @@ store.bus.on('live:end', (ev) => {
   else broadcastAll({ t: 'live:end', stageId: ev.stageId });
 });
 
+// ---------------------------------------------------------------------------
+// دیدار (Meet) — in-memory meeting rooms; every record auto-expires after 5s
+// ---------------------------------------------------------------------------
+const MEET_TTL = 5000;
+const meetRooms = new Map();
+
+function meetUserInfo(userId) {
+  const u = store.sqlite.prepare('SELECT * FROM users WHERE id = ?').get(userId);
+  return u ? { name: u.display_name, avatar: u.avatar_emoji, color: u.color } : { name: 'کاربر', avatar: '🎧', color: '#5865F2' };
+}
+
+function meetPublic(room) {
+  const participants = [];
+  room.participants.forEach((p) => {
+    participants.push({
+      userId: p.userId, name: p.name, avatar: p.avatar, color: p.color,
+      host: p.userId === room.hostId, mic: !!p.mic, cam: !!p.cam, screen: !!p.screen,
+      hand: !!p.hand, micAllowed: !!p.micAllowed, joinedAt: p.joinedAt
+    });
+  });
+  return {
+    id: room.id, title: room.title, hostId: room.hostId, createdAt: room.createdAt,
+    micMode: room.micMode, participants, chat: room.chat.slice(-20)
+  };
+}
+
+function meetSendRoom(room) {
+  const payload = { t: 'meet:room', room: meetPublic(room) };
+  const ids = new Set(room.participants.keys());
+  conns.forEach((c, cws) => { if (ids.has(c.userId)) send(cws, payload); });
+}
+
+function meetSendToUser(userId, payload) {
+  conns.forEach((c, cws) => { if (c.userId === userId) send(cws, payload); });
+}
+
+function meetLeave(userId) {
+  for (const [rid, room] of Array.from(meetRooms)) {
+    if (!room.participants.has(userId)) continue;
+    room.participants.delete(userId);
+    conns.forEach((c) => { if (c.userId === userId && c.meet === rid) c.meet = null; });
+    if (!room.participants.size) { meetRooms.delete(rid); continue; }
+    if (room.hostId === userId) {
+      const next = room.participants.values().next().value;
+      room.hostId = next.userId;
+      next.micAllowed = true;
+      room.chat.push({ id: store.uid('mc'), userId: null, name: 'سیستم', text: 'میزبان جلسه خارج شد؛ ' + next.name + ' میزبان جدید شد.', at: Date.now(), system: true });
+    }
+    meetSendRoom(room);
+  }
+}
+
+function meetCreateRoom(userId, title) {
+  meetLeave(userId);
+  const chars = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
+  let id = '';
+  do {
+    id = '';
+    for (let i = 0; i < 6; i++) id += chars.charAt(Math.floor(Math.random() * chars.length));
+  } while (meetRooms.has(id));
+  const info = meetUserInfo(userId);
+  const room = {
+    id, title: String(title || '').trim().slice(0, 60) || ('جلسهٔ ' + info.name),
+    hostId: userId, createdAt: Date.now(), micMode: 'open', participants: new Map(), chat: []
+  };
+  room.participants.set(userId, {
+    userId, name: info.name, avatar: info.avatar, color: info.color,
+    joinedAt: Date.now(), lastSeen: Date.now(),
+    mic: false, cam: false, screen: false, hand: false, micAllowed: true
+  });
+  meetRooms.set(id, room);
+  return room;
+}
+
+function meetJoinRoom(roomId, userId) {
+  const room = meetRooms.get(String(roomId || '').toUpperCase());
+  if (!room) return null;
+  const prev = room.participants.get(userId);
+  if (!prev && room.participants.size >= 12) return { full: true };
+  const info = meetUserInfo(userId);
+  room.participants.set(userId, {
+    userId, name: info.name, avatar: info.avatar, color: info.color,
+    joinedAt: prev ? prev.joinedAt : Date.now(), lastSeen: Date.now(),
+    mic: prev ? prev.mic : false, cam: prev ? prev.cam : false,
+    screen: prev ? prev.screen : false, hand: prev ? prev.hand : false,
+    micAllowed: prev ? prev.micAllowed : (room.micMode === 'open')
+  });
+  return room;
+}
+
+// پاک‌سازی خودکار: هر عضو/پیام/جلسه‌ای که ۵ ثانیه فعالیت نداشته باشد حذف می‌شود
+function meetPrune() {
+  const cutoff = Date.now() - MEET_TTL;
+  for (const [rid, room] of Array.from(meetRooms)) {
+    let changed = false;
+    room.chat = room.chat.filter((m) => m.at >= cutoff);
+    for (const [uid, p] of Array.from(room.participants)) {
+      if (p.lastSeen < cutoff) {
+        room.participants.delete(uid);
+        changed = true;
+        conns.forEach((c) => { if (c.userId === uid && c.meet === rid) c.meet = null; });
+      }
+    }
+    if (!room.participants.size) { meetRooms.delete(rid); continue; }
+    if (!room.participants.has(room.hostId)) {
+      const next = room.participants.values().next().value;
+      room.hostId = next.userId;
+      next.micAllowed = true;
+      changed = true;
+    }
+    if (changed) meetSendRoom(room);
+  }
+}
+
+function handleMeetMessage(ws, conn, m) {
+  if (m.t === 'meet:list') {
+    const rooms = Array.from(meetRooms.values()).map((r) => ({
+      id: r.id, title: r.title, hostId: r.hostId,
+      hostName: (r.participants.get(r.hostId) || {}).name || '',
+      count: r.participants.size, createdAt: r.createdAt
+    }));
+    send(ws, { t: 'meet:rooms', rooms });
+    return;
+  }
+  if (m.t === 'meet:create') {
+    const room = meetCreateRoom(conn.userId, m.title);
+    conn.meet = room.id;
+    send(ws, { t: 'meet:joined', room: meetPublic(room), selfId: conn.userId });
+    return;
+  }
+  if (m.t === 'meet:join') {
+    meetLeave(conn.userId);
+    const r = meetJoinRoom(m.roomId, conn.userId);
+    if (!r) { send(ws, { t: 'meet:error', error: 'جلسه پیدا نشد یا تمام شده است.' }); return; }
+    if (r.full) { send(ws, { t: 'meet:error', error: 'ظرفیت جلسه پر است.' }); return; }
+    conn.meet = r.id;
+    send(ws, { t: 'meet:joined', room: meetPublic(r), selfId: conn.userId });
+    meetSendRoom(r);
+    return;
+  }
+  if (m.t === 'meet:heartbeat') {
+    const room = conn.meet ? meetRooms.get(conn.meet) : null;
+    if (room) { const p = room.participants.get(conn.userId); if (p) p.lastSeen = Date.now(); }
+    return;
+  }
+  if (m.t === 'meet:update') {
+    const room = conn.meet ? meetRooms.get(conn.meet) : null;
+    if (!room) return;
+    const p = room.participants.get(conn.userId);
+    if (!p) return;
+    p.lastSeen = Date.now();
+    if (typeof m.mic === 'boolean') p.mic = m.mic && p.micAllowed;
+    if (typeof m.cam === 'boolean') p.cam = m.cam;
+    if (typeof m.screen === 'boolean') p.screen = m.screen;
+    if (typeof m.hand === 'boolean') p.hand = m.hand;
+    meetSendRoom(room);
+    return;
+  }
+  if (m.t === 'meet:leave') {
+    meetLeave(conn.userId);
+    conn.meet = null;
+    send(ws, { t: 'meet:left' });
+    return;
+  }
+  if (m.t === 'meet:settings') {
+    const room = conn.meet ? meetRooms.get(conn.meet) : null;
+    if (!room || room.hostId !== conn.userId) return;
+    if (m.micMode === 'open' || m.micMode === 'approval') {
+      room.micMode = m.micMode;
+      if (m.micMode === 'open') room.participants.forEach((p) => { p.micAllowed = true; });
+    }
+    meetSendRoom(room);
+    return;
+  }
+  if (m.t === 'meet:mic-request') {
+    const room = conn.meet ? meetRooms.get(conn.meet) : null;
+    if (!room) return;
+    const p = room.participants.get(conn.userId);
+    if (!p || p.micAllowed) return;
+    p.lastSeen = Date.now();
+    if (room.participants.has(room.hostId)) {
+      meetSendToUser(room.hostId, { t: 'meet:mic-request', roomId: room.id, userId: conn.userId, name: p.name });
+    }
+    return;
+  }
+  if (m.t === 'meet:mic-grant') {
+    const room = conn.meet ? meetRooms.get(conn.meet) : null;
+    if (!room || room.hostId !== conn.userId) return;
+    const p = room.participants.get(String(m.userId || ''));
+    if (!p) return;
+    p.micAllowed = !!m.allow;
+    if (!p.micAllowed) p.mic = false;
+    meetSendRoom(room);
+    return;
+  }
+  if (m.t === 'meet:force-mute') {
+    const room = conn.meet ? meetRooms.get(conn.meet) : null;
+    if (!room || room.hostId !== conn.userId) return;
+    const p = room.participants.get(String(m.userId || ''));
+    if (!p || p.userId === room.hostId) return;
+    p.mic = false;
+    p.lastSeen = Date.now();
+    meetSendToUser(p.userId, { t: 'meet:force', action: 'mic-off' });
+    meetSendRoom(room);
+    return;
+  }
+  if (m.t === 'meet:kick') {
+    const room = conn.meet ? meetRooms.get(conn.meet) : null;
+    if (!room || room.hostId !== conn.userId) return;
+    const target = String(m.userId || '');
+    if (!room.participants.has(target) || target === conn.userId) return;
+    const name = room.participants.get(target).name;
+    room.participants.delete(target);
+    conns.forEach((c, ows) => {
+      if (c.userId === target) {
+        if (c.meet === room.id) c.meet = null;
+        send(ows, { t: 'meet:kicked', roomId: room.id, by: (room.participants.get(room.hostId) || {}).name || 'میزبان' });
+      }
+    });
+    room.chat.push({ id: store.uid('mc'), userId: null, name: 'سیستم', text: name + ' از جلسه اخراج شد.', at: Date.now(), system: true });
+    if (!room.participants.size) meetRooms.delete(room.id); else meetSendRoom(room);
+    return;
+  }
+  if (m.t === 'meet:chat') {
+    const room = conn.meet ? meetRooms.get(conn.meet) : null;
+    if (!room) return;
+    const p = room.participants.get(conn.userId);
+    if (!p) return;
+    const text = String(m.text || '').trim().slice(0, 500);
+    if (!text) return;
+    p.lastSeen = Date.now();
+    const msg = { id: store.uid('mc'), userId: conn.userId, name: p.name, text, at: Date.now() };
+    room.chat.push(msg);
+    if (room.chat.length > 60) room.chat = room.chat.slice(-60);
+    conns.forEach((c, ows) => { if (room.participants.has(c.userId)) send(ows, { t: 'meet:chat', msg }); });
+    return;
+  }
+  if (m.t === 'rtc:signal') {
+    const room = conn.meet ? meetRooms.get(conn.meet) : null;
+    const to = String(m.to || '');
+    if (!room || !to || to === conn.userId || !room.participants.has(to)) return;
+    conns.forEach((c, ows) => { if (c.userId === to) send(ows, { t: 'rtc:signal', from: conn.userId, data: m.data || {} }); });
+  }
+}
+
 server.on('upgrade', (req, socket, head) => {
   let pathname = '/';
   try { pathname = new URL(req.url, 'http://localhost').pathname; } catch (e) { pathname = '/'; }
@@ -468,7 +717,7 @@ server.on('upgrade', (req, socket, head) => {
   const user = store.userBySession(parseCookies(req.headers.cookie)[COOKIE]);
   if (!user) { socket.destroy(); return; }
   wss.handleUpgrade(req, socket, head, (ws) => {
-    conns.set(ws, { userId: user.id, status: user.status || 'online', stageId: null });
+    conns.set(ws, { userId: user.id, status: user.status || 'online', stageId: null, meet: null });
     send(ws, { t: 'ready', userId: user.id });
     broadcastPresence();
 
@@ -505,7 +754,7 @@ server.on('upgrade', (req, socket, head) => {
         try {
           store.setLive(conn.userId, String(m.stageId || ''), m.session || {});
         } catch (e) {
-          send(ws, { t: 'live:rejected', stageId: m.stageId, error: (e && e.message) || 'پخش زنده ممکن نشد.' });
+          if (!(e && e.quiet)) send(ws, { t: 'live:rejected', stageId: m.stageId, error: (e && e.message) || 'پخش زنده ممکن نشد.' });
         }
         return;
       }
@@ -528,20 +777,32 @@ server.on('upgrade', (req, socket, head) => {
         });
         return;
       }
+      handleMeetMessage(ws, conn, m);
     });
 
     ws.on('close', () => {
+      const conn0 = conns.get(ws);
       conns.delete(ws);
+      if (conn0 && conn0.meet) {
+        const still = Array.from(conns.values()).some((c) => c.userId === conn0.userId && c.meet === conn0.meet);
+        if (!still) meetLeave(conn0.userId);
+      }
       broadcastPresence();
     });
-    ws.on('error', () => { conns.delete(ws); broadcastPresence(); });
+    ws.on('error', () => {
+      const conn0 = conns.get(ws);
+      conns.delete(ws);
+      if (conn0 && conn0.meet) meetLeave(conn0.userId);
+      broadcastPresence();
+    });
   });
 });
 
-// periodic cleanup of stale live sessions
+// periodic cleanup of stale live sessions + دیدار rooms
 setInterval(() => {
   try { store.pruneLives(); } catch (e) { /* ignore */ }
-}, 5000);
+  try { meetPrune(); } catch (e) { /* ignore */ }
+}, 1000);
 
 server.listen(PORT, HOST, () => {
   console.log('[hamahang] server listening on http://' + HOST + ':' + PORT);

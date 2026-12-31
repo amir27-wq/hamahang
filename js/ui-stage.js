@@ -117,7 +117,10 @@
             '<div class="st-artist">' + U.esc(live.track.artist) + '</div>' +
             '<div class="st-host">' +
               '<span class="avatar avatar-xs" style="--av-bg:' + U.safeColor(hostAva.color) + '">' + U.esc(hostAva.emoji || '🎧') + '</span>' +
-              (isHost ? 'تو این اجرا رو میزبانی می‌کنی' : 'میزبان: ' + U.esc(live.hostName || '—')) +
+              (isHost ? 'کنترل پخش دست توست' : 'میزبان: ' + U.esc(live.hostName || '—')) +
+              ((live.controllerId && live.controllerId !== live.hostId)
+                ? ' • کنترل پخش: ' + U.esc((db.getUser(live.controllerId) || {}).displayName || 'عضو دیگر')
+                : '') +
               ' • آهنگ ' + (pst.index + 1) + ' از ' + pst.queue.length +
             '</div>' +
           '</div>' +
@@ -131,7 +134,8 @@
         html += '<button type="button" class="pd-btn" data-action="player-prev" title="آهنگ قبلی" ' + (pst.loading ? 'disabled' : '') + '>' + icon('prev', 18) + '</button>' +
           '<button type="button" class="pd-btn pd-play ' + (pst.needsGesture ? 'needs' : '') + '" data-action="' + (pst.needsGesture ? 'player-retry' : 'player-toggle') + '" title="' + (pst.needsGesture ? 'برای شنیدن بزن' : 'پخش / توقف') + '" ' + (pst.loading ? 'disabled' : '') + '>' + (pst.loading ? icon('disc', 19, 'spin') : icon(pst.playing ? 'pause' : 'play', 19)) + '</button>' +
           '<button type="button" class="pd-btn" data-action="player-next" title="آهنگ بعدی" ' + (pst.loading ? 'disabled' : '') + '>' + icon('next', 18) + '</button>' +
-          '<button type="button" class="btn btn-danger btn-sm" data-action="end-live" style="margin-inline-start:6px">' + icon('leave', 15) + ' پایان اجرا</button>';
+          '<button type="button" class="btn btn-danger btn-sm" data-action="end-live" style="margin-inline-start:6px">' + icon('leave', 15) + ' پایان اجرا</button>' +
+          '<button type="button" class="btn btn-ghost btn-sm" data-action="give-control" title="واگذاری کنترل پخش به عضو دیگر استیج">' + icon('users', 15) + ' واگذاری پخش</button>';
       } else {
         if (pst.needsGesture) {
           html += '<button type="button" class="btn btn-primary" data-action="player-retry">' + icon('play', 17) + ' برای شنیدن بزن</button>';
@@ -261,6 +265,49 @@
 
   actions['stage-react'] = function (el) {
     MR.player.sendReaction(el.dataset.emoji || '🔥');
+  };
+
+  actions['give-control'] = function () {
+    const g = curGroup(), ch = curChannel();
+    if (!g || !ch) return;
+    const pst = MR.player.getState();
+    if (!pst.isHost) { U.toast('فقط کسی که کنترل پخش را دارد می‌تواند آن را واگذار کند.', 'info'); return; }
+    const me = uid();
+    const seen = {};
+    const candidates = [];
+    MR.presence.stageUsers(ch.id).forEach(function (u) {
+      if (u && u.id !== me && !seen[u.id]) { seen[u.id] = 1; candidates.push(u); }
+    });
+    db.getMembers(g).forEach(function (m) {
+      if (m.user.id !== me && !seen[m.user.id]) { seen[m.user.id] = 1; candidates.push(m.user); }
+    });
+    const body = candidates.length
+      ? '<div class="menu-list">' + candidates.map(function (u) {
+          return '<button type="button" class="menu-item" data-give-user="' + U.esc(u.id) + '">' + U.avatarHTML(u, 'sm') +
+            '<span style="min-width:0"><strong style="display:block;font-size:13.5px">' + U.esc(u.displayName) + '</strong>' +
+            '<span class="mi-sub">' + (MR.presence.stageUsers(ch.id).some(function (x) { return x.id === u.id; }) ? 'در استیج حاضر است' : 'عضو گروه') + ' • انتخاب به‌عنوان کنترل‌کنندهٔ پخش</span></span></button>';
+        }).join('') + '</div>' +
+        '<p class="form-hint" style="margin:10px 0 0">بعد از واگذاری، کنترل پخش (توقف، قبلی/بعدی و تغییر آهنگ) دست این عضو می‌شود و تو شنونده می‌شوی.</p>'
+      : '<div class="empty-panel">عضو دیگری در این گروه نیست.</div>';
+    U.openModal({
+      title: 'واگذاری کنترل پخش', subtitle: 'چه کسی پخش زنده را کنترل کند؟', size: 'sm', body: body,
+      footer: '<button type="button" class="btn btn-ghost" data-modal-close>انصراف</button>',
+      onMount: function (el, close) {
+        el.querySelectorAll('[data-give-user]').forEach(function (b) {
+          b.addEventListener('click', async function () {
+            const targetId = b.dataset.giveUser;
+            close();
+            const ok = await MR.player.giveControl(targetId);
+            if (ok) {
+              const u = db.getUser(targetId);
+              U.toast('کنترل پخش به ' + (u ? u.displayName : 'عضو') + ' واگذار شد.', 'success');
+              renderPanel();
+              MR.app.refreshChrome();
+            }
+          });
+        });
+      }
+    });
   };
 
   actions['go-library'] = function () {

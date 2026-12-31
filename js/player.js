@@ -27,6 +27,7 @@
     rate: [0.75, 1, 1.25, 1.5].includes(Number(prefs.rate)) ? Number(prefs.rate) : 1,
     volume: typeof prefs.volume === 'number' ? U.clamp(prefs.volume, 0, 1) : 0.8,
     muted: !!prefs.muted,
+    boost: !!prefs.boost,
     loading: false,
     needsGesture: false,
     duration: 0,
@@ -36,10 +37,13 @@
   let loadToken = 0;
   let lastErrorAt = 0;
   const knownLiveIds = {};
+  let liveRecvStamp = 0;
+  let liveRecvAt = 0;
+  let boostCtx = null, boostGainNode = null, boostSourceNode = null;
 
   function savePrefs() {
     try {
-      localStorage.setItem(PREF_KEY, JSON.stringify({ shuffle: state.shuffle, repeat: state.repeat, rate: state.rate, volume: state.volume, muted: state.muted }));
+      localStorage.setItem(PREF_KEY, JSON.stringify({ shuffle: state.shuffle, repeat: state.repeat, rate: state.rate, volume: state.volume, muted: state.muted, boost: state.boost }));
     } catch (e) { /* ignore */ }
   }
 
@@ -64,7 +68,7 @@
   }
 
   function isHostNow() {
-    return !!(state.connection && state.role === 'host' && state.live && state.live.hostId === currentUserId());
+    return !!(state.connection && state.role === 'host' && state.live && (state.live.controllerId || state.live.hostId) === currentUserId());
   }
 
   function effectiveDuration() {
@@ -93,6 +97,7 @@
       rate: state.rate,
       volume: state.volume,
       muted: state.muted,
+      boost: state.boost,
       loading: state.loading,
       needsGesture: state.needsGesture,
       duration: effectiveDuration(),
@@ -112,12 +117,47 @@
     events.emit('player:progress', { time: isFinite(audio.currentTime) ? audio.currentTime : 0, duration: effectiveDuration(), loading: state.loading });
   }
 
+  function ensureBoostGraph() {
+    if (boostGainNode) return true;
+    const AC = window.AudioContext || window.webkitAudioContext;
+    if (!AC) return false;
+    try {
+      boostCtx = new AC();
+      boostSourceNode = boostCtx.createMediaElementSource(audio);
+      boostGainNode = boostCtx.createGain();
+      boostSourceNode.connect(boostGainNode);
+      boostGainNode.connect(boostCtx.destination);
+      return true;
+    } catch (e) {
+      boostCtx = null; boostGainNode = null; boostSourceNode = null;
+      return false;
+    }
+  }
+
   function applyVolume() {
     try {
-      audio.muted = state.muted;
-      audio.volume = U.clamp(state.volume, 0, 1);
+      if (boostGainNode) {
+        audio.muted = false;
+        audio.volume = 1;
+        boostGainNode.gain.value = state.muted ? 0 : U.clamp(state.volume, 0, 1) * (state.boost ? 1.8 : 1);
+      } else {
+        audio.muted = state.muted;
+        audio.volume = U.clamp(state.volume * (state.boost ? 1.8 : 1), 0, 1);
+      }
     } catch (e) { /* ignore */ }
-    events.emit('player:volume', { volume: state.volume, muted: state.muted });
+    events.emit('player:volume', { volume: state.volume, muted: state.muted, boost: state.boost });
+  }
+
+  function toggleBoost() {
+    if (!state.boost) {
+      if (!ensureBoostGraph()) { U.toast('تقویت صدا در این مرورگر پشتیبانی نمی‌شود.', 'info'); return; }
+      try { if (boostCtx && boostCtx.state === 'suspended') boostCtx.resume(); } catch (e) { /* ignore */ }
+    }
+    state.boost = !state.boost;
+    savePrefs();
+    applyVolume();
+    emitChange();
+    U.toast(state.boost ? 'تقویت صدای آهنگ روشن شد (Sound Boost ×1.8).' : 'تقویت صدای آهنگ خاموش شد.', 'info');
   }
 
   function toastError(msg) {
@@ -334,10 +374,10 @@
           if (!state.connection || state.connection.channelId !== sid || state.role !== 'listener' || !state.live) return;
           const fresh = db.getLive(sid);
           if (!fresh) { handleLiveEnded(sid); return; }
-          if (fresh.id === sessionId && fresh.track.id === trackId) {
+            if (fresh.id === sessionId && fresh.track.id === trackId) {
             if (fresh.updatedAt > (state.live.updatedAt || 0)) applyLiveSession(fresh, { force: true });
           }
-        }, 1100);
+        }, 450);
       }
       return;
     }
@@ -412,7 +452,8 @@
     s.isPlaying = !audio.paused && !audio.ended && !state.loading;
     s.position = isFinite(audio.currentTime) ? audio.currentTime : 0;
     s.updatedAt = Date.now();
-    if (user) {
+    if (!s.controllerId) s.controllerId = s.hostId;
+    if (user && s.hostId === user.id) {
       s.hostName = user.displayName;
       s.hostAvatar = { emoji: user.avatarEmoji, color: user.color };
     }
@@ -426,7 +467,7 @@
     if (!user) throw new Error('ابتدا وارد حساب شو.');
     const groupId = state.connection.groupId, stageId = state.connection.channelId;
     const existing = db.getLive(stageId);
-    if (existing && existing.hostId !== user.id) {
+    if (existing && (existing.controllerId || existing.hostId) !== user.id) {
       throw new Error(existing.hostName + ' همین حالا در حال پخش زنده است.');
     }
     const tracks = db.getTracks(groupId).slice();
@@ -440,7 +481,7 @@
     state.current = { track: items[0].track, groupId: groupId };
     state.live = {
       id: U.uid('live'), groupId: groupId, stageId: stageId,
-      hostId: user.id, hostName: user.displayName, hostAvatar: { emoji: user.avatarEmoji, color: user.color },
+      hostId: user.id, controllerId: user.id, hostName: user.displayName, hostAvatar: { emoji: user.avatarEmoji, color: user.color },
       track: snapshotTrack(items[0].track), queue: items.map(function (it) { return it.track.id; }),
       index: 0, isPlaying: false, position: 0, updatedAt: Date.now()
     };
@@ -454,6 +495,8 @@
       throw ex;
     }
     emitChange();
+    // بلافاصله «در حال آماده‌سازی» را اعلام کن تا شنوندگان همان لحظه آهنگ را پیش‌بارگذاری کنند
+    publishLive();
     const ok = await loadTrack(items[0].track);
     if (state.role !== 'host' || !state.live || !state.connection || state.connection.channelId !== stageId) return;
     if (!ok) {
@@ -482,10 +525,13 @@
     state.live.updatedAt = Date.now();
     state.needsGesture = false;
     emitChange();
+    // اعلام فوری آهنگ بعدی پیش از لود شدن؛ شنوندگان هم‌زمان با میزبان آن را لود می‌کنند
+    publishLive();
     const ok = await loadTrack(item.track);
     if (!ok || state.role !== 'host' || !state.live || !state.connection || state.connection.channelId !== stageId) return;
-    await attemptPlay();
+    const started = await attemptPlay();
     publishLive();
+    return started;
   }
 
   function liveNext() {
@@ -520,38 +566,56 @@
     handleLiveEnded(stageId, { silent: true });
   }
 
-  function syncListenerAudio(session, force) {
-    if (!state.connection || state.role !== 'listener' || !session) return;
+  function noteLiveRecv(session) {
+    const stamp = session && session.updatedAt ? session.updatedAt : 0;
+    if (stamp !== liveRecvStamp) {
+      liveRecvStamp = stamp;
+      liveRecvAt = Date.now();
+    }
+  }
+
+  // همگام‌سازی پخش با جلسهٔ زنده؛ مبنای زمان، لحظهٔ دریافت در همین دستگاه است تا اختلاف ساعت دستگاه‌ها اثری نداشته باشد
+  function syncToSession(session, force) {
+    if (!state.connection || !session) return;
     if (audio.error) return;
     const now = Date.now();
-    const elapsed = session.isPlaying ? Math.max(0, (now - (session.updatedAt || now)) / 1000) : 0;
+    const elapsed = session.isPlaying ? Math.max(0, (now - (liveRecvAt || now)) / 1000) : 0;
     let target = (session.position || 0) + elapsed;
     const dur = effectiveDuration();
     if (dur > 0) target = Math.min(target, Math.max(0, dur - 0.25));
     const drift = Math.abs((audio.currentTime || 0) - target);
     const canSeek = audio.readyState >= 1;
     if (session.isPlaying) {
-      if (canSeek && (force || drift > 1.5)) {
+      if (canSeek && (force || drift > 0.8)) {
         try { audio.currentTime = target; } catch (e) { /* ignore */ }
       }
       if (audio.paused && (!state.needsGesture || force)) attemptPlay();
     } else {
-      if (canSeek && (force || drift > 0.6)) {
+      if (canSeek && (force || drift > 0.4)) {
         try { audio.currentTime = target; } catch (e) { /* ignore */ }
       }
       if (!audio.paused) audio.pause();
     }
   }
 
+  function syncListenerAudio(session, force) {
+    if (!state.connection || state.role !== 'listener' || !session) return;
+    syncToSession(session, force);
+  }
+
   function applyLiveSession(session, opts) {
     opts = opts || {};
     if (!state.connection || !session) return;
     if (session.stageId && session.stageId !== state.connection.channelId) return;
-    if (state.role === 'host' && state.live && state.live.id === session.id && session.hostId === currentUserId()) return;
+    noteLiveRecv(session);
+    const meId = currentUserId();
+    const controllerId = session.controllerId || session.hostId;
+    if (state.role === 'host' && state.live && state.live.id === session.id && controllerId === meId) return;
 
     const previous = state.live;
     const prevKey = state.current ? trackKey(state.current.track) : '';
-    state.role = 'listener';
+    const amController = controllerId === meId;
+    state.role = amController ? 'host' : 'listener';
     state.live = session;
     const groupId = session.groupId || state.connection.groupId;
     const tracks = db.getTracks(groupId);
@@ -573,6 +637,7 @@
     const key = trackKey(session.track);
     const changed = key !== prevKey;
     const semantic = !previous || previous.id !== session.id || previous.hostId !== session.hostId ||
+      (previous.controllerId || previous.hostId) !== controllerId ||
       previous.isPlaying !== session.isPlaying || previous.index !== session.index ||
       previous.track.id !== session.track.id || previous.track.title !== session.track.title ||
       previous.track.artist !== session.track.artist ||
@@ -582,13 +647,40 @@
       state.needsGesture = false;
       emitChange();
       loadTrack(session.track).then(function (ok) {
-        if (ok && state.connection && state.role === 'listener' && state.live) {
-          syncListenerAudio(state.live, true);
-        }
+        if (!ok || !state.connection || !state.live || state.live.id !== session.id) return;
+        if (state.role === 'host' && (state.live.controllerId || state.live.hostId) !== currentUserId()) return;
+        syncToSession(state.live, true);
       });
     } else {
-      syncListenerAudio(session, opts.force || (previous && previous.isPlaying !== session.isPlaying));
+      const forceSync = opts.force || (previous && previous.isPlaying !== session.isPlaying);
+      if (state.role === 'host') {
+        if (amController) syncToSession(session, forceSync);
+      } else {
+        syncToSession(session, forceSync);
+      }
       if (semantic) emitChange();
+    }
+  }
+
+  // واگذاری کنترل پخش استیج به عضو دیگر
+  async function giveControl(targetUserId) {
+    if (!state.connection || !isHostNow()) return false;
+    const stageId = state.connection.channelId;
+    try {
+      const session = await db.setLiveController(stageId, targetUserId);
+      if (session) {
+        noteLiveRecv(session);
+        if ((session.controllerId || session.hostId) !== currentUserId()) {
+          applyLiveSession(session, { force: true });
+        } else {
+          state.live = session;
+          emitChange();
+        }
+      }
+      return true;
+    } catch (e) {
+      U.toast((e && e.message) || 'واگذاری پخش ممکن نشد.', 'error');
+      return false;
     }
   }
 
@@ -836,6 +928,12 @@
   setInterval(function () {
     if (isHostNow()) {
       publishLive();
+    } else if (state.connection && state.role === 'host' && state.live) {
+      // اجرا هنوز فعال است ولی کنترل پخش دست عضو دیگری است؛ از سرور تازه‌سازی کن
+      const sid = state.connection.channelId;
+      const fresh = db.getLive(sid);
+      if (!fresh) handleLiveEnded(sid);
+      else if (fresh.updatedAt > (state.live.updatedAt || 0)) applyLiveSession(fresh, {});
     } else if (state.connection && state.role === 'listener' && state.live) {
       const sid = state.connection.channelId;
       const fresh = db.getLive(sid);
@@ -845,7 +943,7 @@
         applyLiveSession(fresh, {});
       }
     }
-  }, 1200);
+  }, 900);
 
   // initial audio prefs
   applyVolume();
@@ -874,6 +972,8 @@
     disconnectStage: disconnectStage,
     startLive: startLive,
     endLive: endLive,
+    giveControl: giveControl,
+    toggleBoost: toggleBoost,
     sendReaction: sendReaction,
     shutdown: shutdown,
     _audio: audio

@@ -557,6 +557,11 @@
     if (r.session) state.lives[stageId] = r.session;
     return r.session || session;
   }
+  async function setLiveController(stageId, targetUserId) {
+    const r = await api('POST', '/api/stages/' + encodeURIComponent(stageId) + '/controller', { userId: targetUserId });
+    if (r.session) state.lives[stageId] = r.session;
+    return r.session;
+  }
   function endLive(stageId) {
     const existed = !!state.lives[stageId];
     delete state.lives[stageId];
@@ -612,11 +617,15 @@
   let ws = null;
   let wsRetryTimer = null;
   let pingTimer = null;
+  let wsQueue = [];
 
   function wsOpen() { return !!(ws && ws.readyState === 1); }
   function wsSend(obj) {
-    if (!wsOpen()) return false;
-    try { ws.send(JSON.stringify(obj)); return true; } catch (e) { return false; }
+    if (wsOpen()) {
+      try { ws.send(JSON.stringify(obj)); return true; } catch (e) { return false; }
+    }
+    if (ws && ws.readyState === 0) { wsQueue.push(obj); return true; }
+    return false;
   }
 
   function connectSocket() {
@@ -629,6 +638,9 @@
     ws = sock;
     sock.onopen = function () {
       state.connected = true;
+      const q = wsQueue;
+      wsQueue = [];
+      q.forEach(function (m) { try { sock.send(JSON.stringify(m)); } catch (e) { /* ignore */ } });
       sendPresence();
       events.emit('conn:state', true);
     };
@@ -738,6 +750,7 @@
 
   function handleSocket(m) {
     if (!m || !m.t) return;
+    if (m.t.indexOf('meet:') === 0 || m.t === 'rtc:signal') { events.emit(m.t, m); return; }
     if (m.t === 'presence') {
       state.presence = { users: m.users || {}, stages: m.stages || {} };
       events.emit('presence');
@@ -846,7 +859,7 @@
     addTrackToPlaylist: addTrackToPlaylist, removeTrackFromPlaylist: removeTrackFromPlaylist,
     getReads: getReads, markRead: markRead, getUnread: getUnread, getGroupUnread: getGroupUnread,
     getFavs: getFavs, toggleFav: toggleFav,
-    getLive: getLive, setLive: setLive, claimLive: claimLive, endLive: endLive, activeLives: activeLives,
-    sendBus: sendBus, makeInviteCode: makeInviteCode, uploadFile: uploadFile
+    getLive: getLive, setLive: setLive, claimLive: claimLive, setLiveController: setLiveController, endLive: endLive, activeLives: activeLives,
+    wsSend: wsSend, isSocketOpen: wsOpen, sendBus: sendBus, makeInviteCode: makeInviteCode, uploadFile: uploadFile
   };
 })();
